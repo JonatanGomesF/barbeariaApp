@@ -1,0 +1,336 @@
+-- ============================================================================
+-- BarberPro SaaS Multi-Tenant — Script SQL Completo (Supabase / PostgreSQL)
+-- ============================================================================
+-- Execute este script no SQL Editor do seu projeto Supabase.
+
+create extension if not exists "pgcrypto";
+
+-- 1. TABELA PROFILES (Tenants / Barbearias)
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  email text not null,
+  barbershop_name text not null default 'Minha Barbearia',
+  slug text unique not null,
+  phone text not null default '',
+  role text not null default 'barber' check (role in ('barber', 'admin')),
+  default_slot_minutes integer not null default 30 check (default_slot_minutes in (15, 20, 30, 45, 60)),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_profiles_slug on public.profiles(slug);
+
+-- Garante colunas necessárias caso public.profiles já exista previamente
+alter table public.profiles add column if not exists email text not null default '';
+alter table public.profiles add column if not exists barbershop_name text not null default 'Minha Barbearia';
+alter table public.profiles add column if not exists slug text;
+alter table public.profiles add column if not exists phone text not null default '';
+alter table public.profiles add column if not exists role text not null default 'barber';
+alter table public.profiles add column if not exists default_slot_minutes integer not null default 30;
+alter table public.profiles add column if not exists created_at timestamptz not null default now();
+
+-- 2. TABELA SUBSCRIPTIONS (Controle de Assinatura & Pix Mercado Pago)
+create table if not exists public.subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid unique not null references auth.users(id) on delete cascade,
+  email text not null,
+  status text not null default 'trial' check (status in ('trial', 'active', 'expired')),
+  trial_ends_at timestamptz not null default (now() + interval '3 days'),
+  paid_at timestamptz,
+  subscription_expires_at timestamptz,
+  amount_paid numeric(10, 2),
+  mp_payment_id text,
+  mp_qr_code text,
+  mp_qr_code_base64 text,
+  mp_ticket_url text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_subscriptions_user on public.subscriptions(user_id);
+create index if not exists idx_subscriptions_status on public.subscriptions(status);
+
+-- 3. TABELA WORKING_HOURS (Disponibilidade semanal por barbearia)
+create table if not exists public.working_hours (
+  id uuid primary key default gen_random_uuid(),
+  barber_id uuid not null references public.profiles(id) on delete cascade,
+  day_of_week integer not null check (day_of_week between 0 and 6),
+  is_open boolean not null default true,
+  start_time text not null default '09:00',
+  end_time text not null default '19:00',
+  break_start text default '12:00',
+  break_end text default '13:00',
+  unique (barber_id, day_of_week)
+);
+
+create index if not exists idx_working_hours_barber on public.working_hours(barber_id);
+
+-- 4. TABELA SERVICES (Serviços oferecidos por barbearia)
+create table if not exists public.services (
+  id uuid primary key default gen_random_uuid(),
+  barber_id uuid not null references public.profiles(id) on delete cascade,
+  name text not null,
+  price numeric(10, 2) not null default 0 check (price >= 0),
+  duration_minutes integer not null default 30 check (duration_minutes > 0),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_services_barber on public.services(barber_id);
+
+-- 5. TABELA CLIENTS (Cadastro de clientes isolado por barbearia)
+create table if not exists public.clients (
+  id uuid primary key default gen_random_uuid(),
+  barber_id uuid not null references public.profiles(id) on delete cascade,
+  name text not null,
+  phone text not null default '',
+  notes text default '',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_clients_barber on public.clients(barber_id);
+
+-- 6. TABELA APPOINTMENTS (Agendamentos multi-tenant + autoagendamento público)
+create table if not exists public.appointments (
+  id uuid primary key default gen_random_uuid(),
+  barber_id uuid not null references public.profiles(id) on delete cascade,
+  service_id uuid references public.services(id) on delete set null,
+  client_name text not null,
+  client_phone text not null default '',
+  appointment_date date not null,
+  start_time text not null,
+  end_time text not null,
+  status text not null default 'scheduled' check (
+    status in ('scheduled', 'completed', 'canceled')
+  ),
+  notes text default '',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_appointments_barber_date
+  on public.appointments(barber_id, appointment_date);
+
+-- ============================================================================
+-- FUNÇÃO AUXILIAR ANTI-RECURSÃO PARA SUPER ADMIN
+-- ============================================================================
+create or replace function public.is_admin()
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles
+    where id = auth.uid()
+      and role = 'admin'
+  );
+$$;
+
+-- ============================================================================
+-- TRIGGER AUTOMÁTICO DE SEED AO CRIAR USUÁRIO NO AUTH
+-- ============================================================================
+create or replace function public.handle_new_barber_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  base_slug text;
+  final_slug text;
+  shop_name text;
+begin
+  shop_name := coalesce(nullif(new.raw_user_meta_data->>'barbershop_name', ''), 'Barbearia ' || split_part(new.email, '@', 1));
+  base_slug := regexp_replace(lower(shop_name), '[^a-z0-9]+', '-', 'g');
+  base_slug := trim(both '-' from base_slug);
+  if base_slug = '' then
+    base_slug := 'barbearia';
+  end if;
+  final_slug := base_slug || '-' || substr(replace(new.id::text, '-', ''), 1, 5);
+
+  insert into public.profiles (
+    id,
+    email,
+    barbershop_name,
+    slug,
+    phone,
+    role
+  )
+  values (
+    new.id,
+    new.email,
+    shop_name,
+    final_slug,
+    coalesce(new.raw_user_meta_data->>'phone', ''),
+    'barber'
+  )
+  on conflict (id) do nothing;
+
+  -- Seed inicial da assinatura (trial de 3 dias)
+  insert into public.subscriptions (
+    user_id,
+    email,
+    status,
+    trial_ends_at
+  )
+  values (
+    new.id,
+    new.email,
+    'trial',
+    now() + interval '3 days'
+  )
+  on conflict (user_id) do nothing;
+
+  -- Seed inicial de horários (Seg-Sáb aberto, Dom fechado)
+  insert into public.working_hours (barber_id, day_of_week, is_open, start_time, end_time, break_start, break_end)
+  values
+    (new.id, 0, false, '09:00', '14:00', null, null),
+    (new.id, 1, true, '09:00', '19:00', '12:00', '13:00'),
+    (new.id, 2, true, '09:00', '19:00', '12:00', '13:00'),
+    (new.id, 3, true, '09:00', '19:00', '12:00', '13:00'),
+    (new.id, 4, true, '09:00', '19:00', '12:00', '13:00'),
+    (new.id, 5, true, '09:00', '20:00', '12:00', '13:00'),
+    (new.id, 6, true, '08:30', '18:00', '12:30', '13:30')
+  on conflict (barber_id, day_of_week) do nothing;
+
+  -- Seed inicial de serviços padrão
+  insert into public.services (barber_id, name, price, duration_minutes, active)
+  select new.id, s.name, s.price, s.duration_minutes, true
+  from (
+    values
+      ('Corte Masculino', 45.00, 30),
+      ('Barba Navalhada', 35.00, 30),
+      ('Combo Corte + Barba', 70.00, 60),
+      ('Sobrancelha', 15.00, 15)
+  ) as s(name, price, duration_minutes)
+  where not exists (
+    select 1 from public.services where barber_id = new.id
+  );
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_barber_user();
+
+-- ============================================================================
+-- ROW LEVEL SECURITY (RLS)
+-- ============================================================================
+alter table public.profiles enable row level security;
+alter table public.subscriptions enable row level security;
+alter table public.working_hours enable row level security;
+alter table public.services enable row level security;
+alter table public.clients enable row level security;
+alter table public.appointments enable row level security;
+
+-- PROFILES
+drop policy if exists "profiles_select_own_or_admin_or_public_slug" on public.profiles;
+create policy "profiles_select_own_or_admin_or_public_slug"
+  on public.profiles for select
+  using (
+    auth.uid() = id
+    or public.is_admin()
+    or slug is not null
+  );
+
+drop policy if exists "profiles_insert_own" on public.profiles;
+create policy "profiles_insert_own"
+  on public.profiles for insert
+  with check (auth.uid() = id or public.is_admin());
+
+drop policy if exists "profiles_update_own_or_admin" on public.profiles;
+create policy "profiles_update_own_or_admin"
+  on public.profiles for update
+  using (auth.uid() = id or public.is_admin())
+  with check (auth.uid() = id or public.is_admin());
+
+drop policy if exists "profiles_delete_admin" on public.profiles;
+create policy "profiles_delete_admin"
+  on public.profiles for delete
+  using (public.is_admin());
+
+-- SUBSCRIPTIONS (Leitura própria; escrita via servidor / service role ou insert inicial do próprio usuário)
+drop policy if exists "subscriptions_select_own" on public.subscriptions;
+create policy "subscriptions_select_own"
+  on public.subscriptions for select
+  using (auth.uid() = user_id or public.is_admin());
+
+drop policy if exists "subscriptions_insert_own" on public.subscriptions;
+create policy "subscriptions_insert_own"
+  on public.subscriptions for insert
+  with check (auth.uid() = user_id and status = 'trial');
+
+-- WORKING_HOURS
+drop policy if exists "working_hours_public_read" on public.working_hours;
+create policy "working_hours_public_read"
+  on public.working_hours for select
+  using (true);
+
+drop policy if exists "working_hours_barber_manage" on public.working_hours;
+create policy "working_hours_barber_manage"
+  on public.working_hours for all
+  using (auth.uid() = barber_id)
+  with check (auth.uid() = barber_id);
+
+-- SERVICES
+drop policy if exists "services_public_read_active" on public.services;
+create policy "services_public_read_active"
+  on public.services for select
+  using (active = true or auth.uid() = barber_id);
+
+drop policy if exists "services_barber_manage" on public.services;
+create policy "services_barber_manage"
+  on public.services for all
+  using (auth.uid() = barber_id)
+  with check (auth.uid() = barber_id);
+
+-- CLIENTS
+drop policy if exists "clients_barber_manage" on public.clients;
+create policy "clients_barber_manage"
+  on public.clients for all
+  using (auth.uid() = barber_id)
+  with check (auth.uid() = barber_id);
+
+-- APPOINTMENTS
+drop policy if exists "appointments_barber_or_public_read" on public.appointments;
+create policy "appointments_barber_or_public_read"
+  on public.appointments for select
+  using (
+    auth.uid() = barber_id
+    or status <> 'canceled'
+  );
+
+drop policy if exists "appointments_public_or_barber_insert" on public.appointments;
+create policy "appointments_public_or_barber_insert"
+  on public.appointments for insert
+  with check (
+    auth.uid() = barber_id
+    or status = 'scheduled'
+  );
+
+drop policy if exists "appointments_barber_update" on public.appointments;
+create policy "appointments_barber_update"
+  on public.appointments for update
+  using (auth.uid() = barber_id)
+  with check (auth.uid() = barber_id);
+
+drop policy if exists "appointments_barber_delete" on public.appointments;
+create policy "appointments_barber_delete"
+  on public.appointments for delete
+  using (auth.uid() = barber_id);
+
+-- ============================================================================
+-- PERMISSÕES DE ACESSO (GRANTS) PARA ANON, AUTHENTICATED E SERVICE_ROLE
+-- ============================================================================
+grant usage on schema public to anon, authenticated, service_role;
+grant all on table public.profiles to anon, authenticated, service_role;
+grant all on table public.subscriptions to anon, authenticated, service_role;
+grant all on table public.working_hours to anon, authenticated, service_role;
+grant all on table public.services to anon, authenticated, service_role;
+grant all on table public.clients to anon, authenticated, service_role;
+grant all on table public.appointments to anon, authenticated, service_role;
+grant all on all sequences in schema public to anon, authenticated, service_role;
