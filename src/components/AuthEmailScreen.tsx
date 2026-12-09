@@ -71,25 +71,54 @@ export function AuthEmailScreen({
           throw new Error('A senha deve ter no mínimo 6 caracteres.');
         }
 
-        const { data, error: signUpErr } = await supabase.auth.signUp({
-          email: email.trim(),
-          password,
-          options: {
-            data: {
-              barbershop_name: barbershopName.trim(),
-              phone: phone.trim(),
-            },
-          },
-        });
-        if (signUpErr) throw signUpErr;
+        const cleanEmail = email.trim().toLowerCase();
 
-        if (data.session) {
+        // Tenta criar o usuário já confirmado via /api/signup (sem confirmação de e-mail)
+        const apiRes = await fetch('/api/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: cleanEmail,
+            password,
+            barbershopName: barbershopName.trim(),
+            phone: phone.trim(),
+          }),
+        });
+
+        if (apiRes.status === 404) {
+          // Fallback caso rode apenas Vite puro localmente sem funções /api/*
+          const { data, error: signUpErr } = await supabase.auth.signUp({
+            email: cleanEmail,
+            password,
+            options: {
+              data: {
+                barbershop_name: barbershopName.trim(),
+                phone: phone.trim(),
+              },
+            },
+          });
+          if (signUpErr) throw signUpErr;
+          if (!data.session) {
+            throw new Error(
+              'Cadastro realizado, mas o Supabase exigiu confirmação de e-mail no ambiente local. Use o deploy da Vercel ou desative "Confirm email" no Supabase.'
+            );
+          }
           onAuthenticated();
-        } else {
-          setSuccessMsg(
-            'Conta criada! Verifique sua caixa de e-mail para confirmar o cadastro antes de entrar.'
-          );
+          return;
         }
+
+        const apiPayload = (await apiRes.json().catch(() => ({}))) as { error?: string };
+        if (!apiRes.ok) {
+          throw new Error(apiPayload.error || 'Erro ao criar conta.');
+        }
+
+        // Login imediato após cadastro já confirmado
+        const { error: signInErr } = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password,
+        });
+        if (signInErr) throw signInErr;
+        onAuthenticated();
       } else {
         const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
           redirectTo: window.location.origin,
