@@ -1,13 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import {
   Calendar,
+  CalendarCheck2,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Link2,
+  Loader2,
   MessageCircle,
+  Phone,
   Plus,
   Scissors,
+  Search,
+  Sparkles,
   Trash2,
   User,
   X,
@@ -60,6 +67,18 @@ function toLocalDateStr(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+function formatDayBadge(dateStr: string, todayStr: string, tomorrowStr: string): {
+  label: string;
+  tone: 'today' | 'tomorrow' | 'future' | 'past';
+} {
+  const d = new Date(`${dateStr}T12:00:00`);
+  const ddmm = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+  if (dateStr === todayStr) return { label: `Hoje • ${ddmm}`, tone: 'today' };
+  if (dateStr === tomorrowStr) return { label: `Amanhã • ${ddmm}`, tone: 'tomorrow' };
+  if (dateStr < todayStr) return { label: `Pendente • ${ddmm}`, tone: 'past' };
+  return { label: `${WEEKDAY_SHORT[d.getDay()]} • ${ddmm}`, tone: 'future' };
+}
+
 export function AgendaView({
   profile,
   appointments,
@@ -73,9 +92,19 @@ export function AgendaView({
   onOpenWhatsApp,
   onPreviewPublicLink,
 }: AgendaViewProps) {
-  const [selectedDate, setSelectedDate] = useState<string>(() => toLocalDateStr(new Date()));
+  const [todayStr] = useState(() => toLocalDateStr(new Date()));
+  const [tomorrowStr] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return toLocalDateStr(d);
+  });
+
+  const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [searchUpcoming, setSearchUpcoming] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Form states
   const [clientName, setClientName] = useState('');
@@ -86,7 +115,31 @@ export function AgendaView({
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Gera faixa de 7 dias começando na segunda-feira da semana selecionada
+  // Todos os clientes com horário marcado (cards no topo — sem precisar procurar no calendário!)
+  const scheduledCards = useMemo(() => {
+    const q = searchUpcoming.trim().toLowerCase();
+    return appointments
+      .filter((a) => a.status === 'scheduled')
+      .filter((a) => {
+        if (!q) return true;
+        return (
+          a.client_name.toLowerCase().includes(q) ||
+          a.client_phone.toLowerCase().includes(q) ||
+          (a.service?.name || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        // Futuros/hoje primeiro, depois pendentes passados
+        const aFuture = a.appointment_date >= todayStr ? 0 : 1;
+        const bFuture = b.appointment_date >= todayStr ? 0 : 1;
+        if (aFuture !== bFuture) return aFuture - bFuture;
+        return `${a.appointment_date} ${a.start_time}`.localeCompare(
+          `${b.appointment_date} ${b.start_time}`
+        );
+      });
+  }, [appointments, searchUpcoming, todayStr]);
+
+  // Faixa de 7 dias da semana selecionada
   const weekDays = useMemo(() => {
     const base = new Date(`${selectedDate}T12:00:00`);
     const day = base.getDay();
@@ -148,6 +201,40 @@ export function AgendaView({
     );
   }, [formDate, workingHours, services, serviceId, profile.default_slot_minutes, appointments]);
 
+  const shiftWeek = (daysDelta: number) => {
+    const d = new Date(`${selectedDate}T12:00:00`);
+    d.setDate(d.getDate() + daysDelta);
+    setSelectedDate(toLocalDateStr(d));
+  };
+
+  const runStatusUpdate = async (appointmentId: string, nextStatus: AppointmentStatus) => {
+    setBusyId(appointmentId);
+    setActionError(null);
+    try {
+      await onUpdateStatus(appointmentId, nextStatus);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Não foi possível atualizar o status.'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const runDelete = async (appointmentId: string) => {
+    setBusyId(appointmentId);
+    setActionError(null);
+    try {
+      await onDeleteAppointment(appointmentId);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Não foi possível excluir o agendamento.'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleOpenNewModal = requireAuthAction(() => {
     setFormDate(selectedDate);
     setServiceId(services.find((s) => s.active)?.id || services[0]?.id || '');
@@ -168,6 +255,7 @@ export function AgendaView({
     e.preventDefault();
     if (!clientName.trim()) return;
     setSaving(true);
+    setActionError(null);
     try {
       const selectedService = services.find((s) => s.id === serviceId) || null;
       const duration = selectedService?.duration_minutes || profile.default_slot_minutes || 30;
@@ -181,7 +269,10 @@ export function AgendaView({
         end_time: endTime,
         notes: notes.trim(),
       });
+      setSelectedDate(formDate);
       setIsNewModalOpen(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Erro ao salvar agendamento.');
     } finally {
       setSaving(false);
     }
@@ -217,9 +308,10 @@ export function AgendaView({
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-100">Agenda da Semana</h1>
+          <h1 className="text-2xl font-bold text-zinc-100">Agenda da Barbearia</h1>
           <p className="text-sm text-zinc-400">
-            Controle os horários da <strong className="text-zinc-200">{profile.barbershop_name}</strong>
+            Veja todos os clientes agendados e gerencie os atendimentos da{' '}
+            <strong className="text-zinc-200">{profile.barbershop_name}</strong>
           </p>
         </div>
 
@@ -253,18 +345,205 @@ export function AgendaView({
         </div>
       </div>
 
-      {/* KPIs do dia */}
+      {actionError && (
+        <div className="rounded-xl bg-red-500/15 border border-red-500/35 px-4 py-3 text-xs text-red-200 flex items-center justify-between gap-2">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="p-1 rounded-lg hover:bg-red-500/20 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* CARDS DE NOVOS CLIENTES AGENDADOS (SEM PRECISAR PROCURAR NO CALENDÁRIO) */}
+      <section className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">
+              <CalendarCheck2 className="w-4 h-4 text-amber-400" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-zinc-100">
+                Clientes Agendados ({scheduledCards.length})
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Todos os horários em aberto, do mais próximo ao mais distante
+              </p>
+            </div>
+          </div>
+
+          {scheduledCards.length > 0 && (
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchUpcoming}
+                onChange={(e) => setSearchUpcoming(e.target.value)}
+                placeholder="Buscar cliente ou serviço..."
+                className="w-full rounded-xl bg-zinc-900 border border-zinc-800 pl-8 pr-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+          )}
+        </div>
+
+        {scheduledCards.length === 0 ? (
+          <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-6 text-center space-y-2">
+            <p className="text-sm font-medium text-zinc-300">
+              Nenhum cliente aguardando atendimento no momento.
+            </p>
+            <p className="text-xs text-zinc-500">
+              Compartilhe seu Link Público ou clique em &quot;Novo Agendamento&quot; acima.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {scheduledCards.map((apt) => {
+              const dayInfo = formatDayBadge(apt.appointment_date, todayStr, tomorrowStr);
+              const isBusy = busyId === apt.id;
+              const isOnlineBooking = (apt.notes || '')
+                .toLowerCase()
+                .includes('link público');
+
+              const dayBadgeClass =
+                dayInfo.tone === 'today'
+                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                  : dayInfo.tone === 'tomorrow'
+                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                    : dayInfo.tone === 'past'
+                      ? 'bg-orange-500/15 border-orange-500/35 text-orange-300'
+                      : 'bg-zinc-800 border-zinc-700 text-zinc-200';
+
+              return (
+                <div
+                  key={apt.id}
+                  className="rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-amber-500/35 p-4 flex flex-col justify-between gap-3.5 transition-colors shadow-sm"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDate(apt.appointment_date)}
+                        title="Ir para este dia na grade semanal"
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold cursor-pointer hover:opacity-85 ${dayBadgeClass}`}
+                      >
+                        <Calendar className="w-3 h-3" />
+                        {dayInfo.label}
+                      </button>
+
+                      <span className="text-sm font-extrabold text-amber-400 tabular-nums">
+                        {apt.start_time}
+                        <span className="text-[11px] font-normal text-zinc-500">
+                          {' '}
+                          – {apt.end_time}
+                        </span>
+                      </span>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-base font-bold text-zinc-100 truncate flex items-center gap-1.5">
+                          <User className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span className="truncate">{apt.client_name}</span>
+                        </h3>
+                        {isOnlineBooking && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 border border-sky-500/30 px-2 py-0.5 text-[10px] font-semibold text-sky-300 shrink-0">
+                            <Sparkles className="w-2.5 h-2.5" />
+                            Online
+                          </span>
+                        )}
+                      </div>
+
+                      {apt.client_phone && (
+                        <p className="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
+                          <Phone className="w-3 h-3 text-zinc-500" />
+                          {apt.client_phone}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl bg-zinc-950/80 border border-zinc-800/80 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-zinc-300 font-medium truncate">
+                        {apt.service?.name || 'Serviço personalizado'}
+                      </span>
+                      {apt.service?.price ? (
+                        <span className="font-bold text-emerald-400 shrink-0">
+                          {Number(apt.service.price).toLocaleString('pt-BR', {
+                            style: 'currency',
+                            currency: 'BRL',
+                          })}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* Ações diretas no card */}
+                  <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-zinc-800/70">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={requireAuthAction(
+                        () => onOpenWhatsApp(apt),
+                        'Crie sua conta gratuita para enviar confirmações no WhatsApp para seus clientes.'
+                      )}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 py-2 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                      title="Enviar WhatsApp"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Zap</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={requireAuthAction(
+                        () => runStatusUpdate(apt.id, 'completed'),
+                        'Crie sua conta gratuita para concluir atendimentos na sua agenda.'
+                      )}
+                      className="col-span-2 inline-flex items-center justify-center gap-1 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 py-2 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {isBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      )}
+                      Concluir
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={requireAuthAction(
+                        () => runStatusUpdate(apt.id, 'canceled'),
+                        'Crie sua conta gratuita para cancelar agendamentos.'
+                      )}
+                      title="Cancelar agendamento"
+                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-zinc-800 hover:bg-red-500/20 hover:text-red-300 hover:border-red-500/30 border border-zinc-700 text-zinc-300 py-2 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* KPIs do dia selecionado */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4">
           <p className="text-xs text-zinc-400">Agendamentos do dia</p>
           <p className="text-2xl font-bold text-zinc-100 mt-1">{dayMetrics.total}</p>
         </div>
         <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4">
-          <p className="text-xs text-zinc-400">Aguardando</p>
+          <p className="text-xs text-zinc-400">Aguardando no dia</p>
           <p className="text-2xl font-bold text-amber-400 mt-1">{dayMetrics.scheduled}</p>
         </div>
         <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4">
-          <p className="text-xs text-zinc-400">Concluídos</p>
+          <p className="text-xs text-zinc-400">Concluídos no dia</p>
           <p className="text-2xl font-bold text-emerald-400 mt-1">{dayMetrics.completed}</p>
         </div>
         <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4">
@@ -280,14 +559,40 @@ export function AgendaView({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-medium text-zinc-300">
             <Calendar className="w-4 h-4 text-amber-400" />
-            <span>Selecione o dia da semana</span>
+            <span>Visualização por dia da semana</span>
           </div>
-          <input
-            type="date"
-            value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-amber-500"
-          />
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => shiftWeek(-7)}
+              className="p-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-300 hover:border-zinc-700 cursor-pointer"
+              title="Semana anterior"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedDate(todayStr)}
+              className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-semibold text-amber-400 hover:border-amber-500/40 cursor-pointer"
+            >
+              Hoje
+            </button>
+            <button
+              type="button"
+              onClick={() => shiftWeek(7)}
+              className="p-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-300 hover:border-zinc-700 cursor-pointer"
+              title="Próxima semana"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-amber-500"
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
@@ -333,7 +638,12 @@ export function AgendaView({
           <div className="flex items-center gap-2">
             <Clock className="w-4 h-4 text-amber-400" />
             <span className="text-sm font-semibold text-zinc-100">
-              Horários — {new Date(`${selectedDate}T12:00:00`).toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' })}
+              Horários —{' '}
+              {new Date(`${selectedDate}T12:00:00`).toLocaleDateString('pt-BR', {
+                weekday: 'long',
+                day: '2-digit',
+                month: 'long',
+              })}
             </span>
           </div>
           {daySchedule?.is_open ? (
@@ -360,96 +670,107 @@ export function AgendaView({
           </div>
         ) : (
           <div className="divide-y divide-zinc-800/80">
-            {dayAppointments.map((apt) => (
-              <div
-                key={apt.id}
-                className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-zinc-800/30 transition-colors"
-              >
-                <div className="flex items-start gap-3.5">
-                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-center min-w-[78px]">
-                    <p className="text-sm font-bold text-amber-400">{apt.start_time}</p>
-                    <p className="text-[11px] text-zinc-500">até {apt.end_time}</p>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-zinc-100 text-sm flex items-center gap-1.5">
-                        <User className="w-3.5 h-3.5 text-zinc-400" />
-                        {apt.client_name}
-                      </span>
-                      {statusBadge(apt.status)}
+            {dayAppointments.map((apt) => {
+              const isBusy = busyId === apt.id;
+              return (
+                <div
+                  key={apt.id}
+                  className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-zinc-800/30 transition-colors"
+                >
+                  <div className="flex items-start gap-3.5">
+                    <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-center min-w-[78px]">
+                      <p className="text-sm font-bold text-amber-400">{apt.start_time}</p>
+                      <p className="text-[11px] text-zinc-500">até {apt.end_time}</p>
                     </div>
-                    <p className="text-xs text-zinc-400">
-                      {apt.service?.name || 'Serviço personalizado'}{' '}
-                      {apt.service?.price ? (
-                        <span className="text-emerald-400 font-semibold">
-                          •{' '}
-                          {Number(apt.service.price).toLocaleString('pt-BR', {
-                            style: 'currency',
-                            currency: 'BRL',
-                          })}
+
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-zinc-100 text-sm flex items-center gap-1.5">
+                          <User className="w-3.5 h-3.5 text-zinc-400" />
+                          {apt.client_name}
                         </span>
-                      ) : null}
-                    </p>
-                    {apt.notes && <p className="text-xs text-zinc-500 italic">{apt.notes}</p>}
+                        {statusBadge(apt.status)}
+                      </div>
+                      <p className="text-xs text-zinc-400">
+                        {apt.service?.name || 'Serviço personalizado'}{' '}
+                        {apt.service?.price ? (
+                          <span className="text-emerald-400 font-semibold">
+                            •{' '}
+                            {Number(apt.service.price).toLocaleString('pt-BR', {
+                              style: 'currency',
+                              currency: 'BRL',
+                            })}
+                          </span>
+                        ) : null}
+                      </p>
+                      {apt.notes && <p className="text-xs text-zinc-500 italic">{apt.notes}</p>}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={requireAuthAction(
+                        () => onOpenWhatsApp(apt),
+                        'Crie sua conta gratuita para enviar confirmações no WhatsApp para seus clientes.'
+                      )}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      WhatsApp
+                    </button>
+
+                    {apt.status === 'scheduled' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={requireAuthAction(
+                            () => runStatusUpdate(apt.id, 'completed'),
+                            'Crie sua conta gratuita para concluir atendimentos na sua agenda.'
+                          )}
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          Concluir
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={requireAuthAction(
+                            () => runStatusUpdate(apt.id, 'canceled'),
+                            'Crie sua conta gratuita para cancelar agendamentos.'
+                          )}
+                          className="inline-flex items-center gap-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          Cancelar
+                        </button>
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={requireAuthAction(
+                        () => runDelete(apt.id),
+                        'Crie sua conta gratuita para remover agendamentos.'
+                      )}
+                      title="Excluir"
+                      className="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-                  <button
-                    type="button"
-                    onClick={requireAuthAction(
-                      () => onOpenWhatsApp(apt),
-                      'Crie sua conta gratuita para enviar confirmações no WhatsApp para seus clientes.'
-                    )}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    WhatsApp
-                  </button>
-
-                  {apt.status === 'scheduled' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={requireAuthAction(
-                          () => onUpdateStatus(apt.id, 'completed'),
-                          'Crie sua conta gratuita para concluir atendimentos na sua agenda.'
-                        )}
-                        className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Concluir
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={requireAuthAction(
-                          () => onUpdateStatus(apt.id, 'canceled'),
-                          'Crie sua conta gratuita para cancelar agendamentos.'
-                        )}
-                        className="inline-flex items-center gap-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        Cancelar
-                      </button>
-                    </>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={requireAuthAction(
-                      () => onDeleteAppointment(apt.id),
-                      'Crie sua conta gratuita para remover agendamentos.'
-                    )}
-                    title="Excluir"
-                    className="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

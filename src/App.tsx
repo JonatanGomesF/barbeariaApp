@@ -454,24 +454,57 @@ function DashboardApp() {
     end_time: string;
     notes?: string;
   }) => {
-    const created = await createAppointment(profile.id, payload);
-    setAppointments((prev) =>
-      prev.some((a) => a.id === created.id) ? prev : [...prev, created]
-    );
-    setLatestRealtimeAppointment(created);
+    setAppError(null);
+    try {
+      const created = await createAppointment(profile.id, payload);
+      setAppointments((prev) =>
+        prev.some((a) => a.id === created.id) ? prev : [...prev, created]
+      );
+      setLatestRealtimeAppointment(created);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao criar agendamento.';
+      setAppError(msg);
+      throw err;
+    }
   };
 
   const handleUpdateAppointmentStatus = async (
     appointmentId: string,
     status: AppointmentStatus
   ) => {
-    const updated = await updateAppointmentStatus(profile.id, appointmentId, status);
-    setAppointments((prev) => prev.map((a) => (a.id === appointmentId ? updated : a)));
+    setAppError(null);
+    try {
+      const updated = await updateAppointmentStatus(profile.id, appointmentId, status);
+      setAppointments((prev) =>
+        prev.map((a) =>
+          a.id === appointmentId
+            ? {
+                ...updated,
+                service:
+                  a.service ||
+                  servicesRef.current.find((s) => s.id === updated.service_id) ||
+                  null,
+              }
+            : a
+        )
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao atualizar agendamento.';
+      setAppError(msg);
+      throw err;
+    }
   };
 
   const handleDeleteAppointment = async (appointmentId: string) => {
-    await deleteAppointment(profile.id, appointmentId);
-    setAppointments((prev) => prev.filter((a) => a.id !== appointmentId));
+    setAppError(null);
+    try {
+      await deleteAppointment(profile.id, appointmentId);
+      setAppointments((prev) => prev.filter((a) => a.id !== appointmentId));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao excluir agendamento.';
+      setAppError(msg);
+      throw err;
+    }
   };
 
   const handleSaveWorkingHours = async (

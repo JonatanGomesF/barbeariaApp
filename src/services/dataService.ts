@@ -408,10 +408,15 @@ export async function updateAppointmentStatus(
     .update({ status })
     .eq('id', appointmentId)
     .eq('barber_id', barberId)
-    .select('*, service:services(*)')
-    .single();
+    .select('*')
+    .maybeSingle();
 
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(`Erro ao atualizar agendamento: ${error.message}`);
+  if (!data) {
+    throw new Error(
+      'Permissão negada ou agendamento não encontrado. Execute as políticas RLS de UPDATE em appointments no Supabase.'
+    );
+  }
   return data as Appointment;
 }
 
