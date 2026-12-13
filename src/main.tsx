@@ -5,9 +5,14 @@ import App from './App';
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {
-      // Service worker registration failed or unsupported in current context
-    });
+    navigator.serviceWorker
+      .register('/sw.js', { updateViaCache: 'none' })
+      .then((reg) => {
+        void reg.update();
+      })
+      .catch(() => {
+        // Service worker registration failed or unsupported in current context
+      });
   });
 }
 

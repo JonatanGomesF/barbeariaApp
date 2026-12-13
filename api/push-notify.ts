@@ -30,26 +30,35 @@ export default async function handler(
   req: IncomingMessage & { body?: unknown },
   res: ServerResponse
 ) {
+  const publicKey = (
+    process.env.VAPID_PUBLIC_KEY ||
+    process.env.VITE_VAPID_PUBLIC_KEY ||
+    ''
+  ).trim();
+  const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  const subject = (
+    process.env.VAPID_SUBJECT || 'mailto:jonatan.jc1919@gmail.com'
+  ).trim();
+
+  // Permite ao frontend buscar a VAPID public key dinamicamente mesmo sem VITE_VAPID_PUBLIC_KEY no build
+  if (req.method === 'GET') {
+    return sendJson(res, 200, {
+      configured: Boolean(publicKey && privateKey),
+      publicKey,
+    });
+  }
+
   if (req.method !== 'POST') {
     return sendJson(res, 405, { error: 'Método não permitido.' });
   }
 
   try {
-    const publicKey = (
-      process.env.VAPID_PUBLIC_KEY ||
-      process.env.VITE_VAPID_PUBLIC_KEY ||
-      ''
-    ).trim();
-    const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
-    const subject = (
-      process.env.VAPID_SUBJECT || 'mailto:jonatan.jc1919@gmail.com'
-    ).trim();
-
     if (!publicKey || !privateKey) {
       return sendJson(res, 200, {
         ok: false,
         skipped: true,
-        reason: 'VAPID keys not configured on server.',
+        sent: 0,
+        error: 'Chaves VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY não configuradas na Vercel.',
       });
     }
 
@@ -70,8 +79,8 @@ export default async function handler(
       }
       barberId = user.id;
       payload = {
-        title: 'BarberPro — Alertas Ativos!',
-        body: 'Você receberá notificações aqui sempre que um cliente agendar.',
+        title: 'BarberPro — Push em Segundo Plano Ativo!',
+        body: 'Mesmo com o app fechado, novos agendamentos aparecerão aqui.',
         tag: `test-${Date.now()}`,
         url: '/',
       };
@@ -112,7 +121,7 @@ export default async function handler(
     }
 
     if (!subs || subs.length === 0) {
-      return sendJson(res, 200, { ok: true, sent: 0 });
+      return sendJson(res, 200, { ok: true, sent: 0, totalDevices: 0 });
     }
 
     const expiredIds: string[] = [];
@@ -151,7 +160,7 @@ export default async function handler(
         .in('id', expiredIds);
     }
 
-    return sendJson(res, 200, { ok: true, sent });
+    return sendJson(res, 200, { ok: true, sent, totalDevices: subs.length });
   } catch (err) {
     return sendJson(res, 500, {
       error: err instanceof Error ? err.message : 'Erro ao enviar push.',

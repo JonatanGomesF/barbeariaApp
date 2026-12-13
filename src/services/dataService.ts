@@ -395,9 +395,6 @@ export async function createAppointment(
     .single();
 
   if (error) throw new Error(error.message);
-  if (data?.id) {
-    notifyBarberAboutPublicBooking(String(data.id));
-  }
   return data as Appointment;
 }
 
@@ -415,9 +412,6 @@ export async function updateAppointmentStatus(
     .single();
 
   if (error) throw new Error(error.message);
-  if (data?.id) {
-    notifyBarberAboutPublicBooking(String(data.id));
-  }
   return data as Appointment;
 }
 
@@ -593,7 +587,7 @@ export async function createPublicAppointment(
 
   if (error) throw new Error(error.message);
   if (data?.id) {
-    notifyBarberAboutPublicBooking(String(data.id));
+    await notifyBarberAboutPublicBooking(String(data.id));
   }
   return data as Appointment;
 }

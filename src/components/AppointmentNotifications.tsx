@@ -5,6 +5,7 @@ import {
   enableMobileNotifications,
   formatBarberNotificationMessage,
   sendTestNotificationToBar,
+  syncPushSubscriptionForBarber,
 } from '../utils/notifications';
 
 interface AppointmentNotificationsProps {
@@ -41,6 +42,7 @@ export function AppointmentNotificationBell({
       ? Notification.permission
       : 'unsupported'
   );
+  const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
 
   const upcomingScheduled = useMemo(() => {
     return appointments
@@ -54,7 +56,29 @@ export function AppointmentNotificationBell({
 
   const handleRequestPermission = async () => {
     const res = await enableMobileNotifications(barberId, upcomingScheduled);
-    setPermState(res);
+    setPermState(res.permission);
+    if (res.permission === 'granted') {
+      setPushStatusMsg(
+        res.pushSubscribed
+          ? 'Push em segundo plano ativo neste aparelho!'
+          : res.reason || 'Alertas locais ativados.'
+      );
+    }
+  };
+
+  const handleTestBar = async () => {
+    if (barberId) {
+      const sync = await syncPushSubscriptionForBarber(barberId);
+      if (!sync.subscribed && sync.reason) {
+        setPushStatusMsg(sync.reason);
+      }
+    }
+    const res = await sendTestNotificationToBar(accessToken, upcomingScheduled[0]);
+    if (res.sent > 0) {
+      setPushStatusMsg(`Push enviado para ${res.sent} dispositivo(s)!`);
+    } else if (res.error) {
+      setPushStatusMsg(res.error);
+    }
   };
 
   return (
@@ -118,7 +142,7 @@ export function AppointmentNotificationBell({
             {permState === 'default' && (
               <div className="px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/20 flex items-center justify-between gap-2">
                 <span className="text-[11px] text-amber-200">
-                  Ative para receber na barra de notificações do celular.
+                  Ative para receber mesmo com o app fechado.
                 </span>
                 <button
                   type="button"
@@ -131,20 +155,23 @@ export function AppointmentNotificationBell({
             )}
 
             {permState === 'granted' && (
-              <div className="px-4 py-2 bg-emerald-500/10 border-b border-emerald-500/20 flex items-center justify-between gap-2">
-                <span className="text-[11px] text-emerald-300 flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Alertas no celular ativos
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void sendTestNotificationToBar(accessToken, upcomingScheduled[0])
-                  }
-                  className="text-[10px] font-semibold text-emerald-200 underline underline-offset-2 cursor-pointer"
-                >
-                  Testar barra
-                </button>
+              <div className="px-4 py-2 bg-emerald-500/10 border-b border-emerald-500/20 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-emerald-300 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Alertas no celular ativos
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleTestBar}
+                    className="text-[10px] font-semibold text-emerald-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    Testar barra
+                  </button>
+                </div>
+                {pushStatusMsg && (
+                  <p className="text-[10px] text-amber-200 leading-snug">{pushStatusMsg}</p>
+                )}
               </div>
             )}
 
@@ -222,8 +249,8 @@ export function EnableNotificationBarBanner({
         <Bell className="w-4 h-4 text-amber-400 shrink-0" />
         <span>
           Ative as notificações para receber alertas na{' '}
-          <strong className="text-zinc-100">barra de notificações do seu celular</strong> quando
-          clientes agendarem.
+          <strong className="text-zinc-100">barra de notificações do seu celular</strong> mesmo com
+          o aplicativo fechado.
         </span>
       </div>
       <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
@@ -231,7 +258,7 @@ export function EnableNotificationBarBanner({
           type="button"
           onClick={async () => {
             const res = await enableMobileNotifications(barberId, upcomingScheduled);
-            setPermState(res);
+            setPermState(res.permission);
           }}
           className="rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-3 py-1.5 text-xs cursor-pointer"
         >

@@ -1,8 +1,10 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { Appointment } from '../types/database';
 
-const VAPID_PUBLIC_KEY =
+const ENV_VAPID_PUBLIC_KEY =
   (import.meta.env.VITE_VAPID_PUBLIC_KEY as string | undefined)?.trim() || '';
+
+let cachedVapidPublicKey = ENV_VAPID_PUBLIC_KEY;
 
 const NOTIFIED_STORAGE_KEY = 'barberpro_bar_notified_v1';
 
@@ -33,6 +35,22 @@ function arrayBufferToBase64(buffer: ArrayBuffer | null): string {
     binary += String.fromCharCode(bytes[i]);
   }
   return window.btoa(binary);
+}
+
+async function resolveVapidPublicKey(): Promise<string> {
+  if (cachedVapidPublicKey) return cachedVapidPublicKey;
+  try {
+    const res = await fetch('/api/push-notify');
+    if (res.ok) {
+      const data = (await res.json()) as { publicKey?: string };
+      if (data.publicKey) {
+        cachedVapidPublicKey = data.publicKey.trim();
+      }
+    }
+  } catch {
+    // Ambiente local sem /api/push-notify
+  }
+  return cachedVapidPublicKey;
 }
 
 export function formatScheduledDayText(dateStr: string): string {
@@ -93,18 +111,30 @@ export async function triggerBrowserNotification(apt: Appointment): Promise<void
   );
 }
 
-export async function syncPushSubscriptionForBarber(barberId: string): Promise<boolean> {
+export async function syncPushSubscriptionForBarber(
+  barberId: string
+): Promise<{ subscribed: boolean; reason?: string }> {
+  if (!isSupabaseConfigured || !barberId) {
+    return { subscribed: false, reason: 'Usuário não autenticado.' };
+  }
   if (
-    !isSupabaseConfigured ||
-    !barberId ||
     typeof window === 'undefined' ||
     !('serviceWorker' in navigator) ||
     !('PushManager' in window) ||
-    !('Notification' in window) ||
-    Notification.permission !== 'granted' ||
-    !VAPID_PUBLIC_KEY
+    !('Notification' in window)
   ) {
-    return false;
+    return { subscribed: false, reason: 'Navegador sem suporte a Web Push.' };
+  }
+  if (Notification.permission !== 'granted') {
+    return { subscribed: false, reason: 'Permissão de notificação pendente.' };
+  }
+
+  const vapidKey = await resolveVapidPublicKey();
+  if (!vapidKey) {
+    return {
+      subscribed: false,
+      reason: 'Chave VAPID_PUBLIC_KEY não configurada no servidor.',
+    };
   }
 
   try {
@@ -113,13 +143,15 @@ export async function syncPushSubscriptionForBarber(barberId: string): Promise<b
     if (!subscription) {
       subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+        applicationServerKey: urlBase64ToUint8Array(vapidKey),
       });
     }
 
     const p256dh = arrayBufferToBase64(subscription.getKey('p256dh'));
     const auth = arrayBufferToBase64(subscription.getKey('auth'));
-    if (!subscription.endpoint || !p256dh || !auth) return false;
+    if (!subscription.endpoint || !p256dh || !auth) {
+      return { subscribed: false, reason: 'Inscrição Push incompleta.' };
+    }
 
     const { error } = await supabase.from('push_subscriptions').upsert(
       {
@@ -132,24 +164,39 @@ export async function syncPushSubscriptionForBarber(barberId: string): Promise<b
       { onConflict: 'endpoint' }
     );
 
-    return !error;
-  } catch {
-    return false;
+    if (error) {
+      return { subscribed: false, reason: error.message };
+    }
+    return { subscribed: true };
+  } catch (err) {
+    return {
+      subscribed: false,
+      reason: err instanceof Error ? err.message : 'Falha ao registrar Web Push.',
+    };
   }
 }
 
 export async function enableMobileNotifications(
   barberId?: string,
   upcomingAppointments: Appointment[] = []
-): Promise<NotificationPermission | 'unsupported'> {
+): Promise<{
+  permission: NotificationPermission | 'unsupported';
+  pushSubscribed: boolean;
+  reason?: string;
+}> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
-    return 'unsupported';
+    return { permission: 'unsupported', pushSubscribed: false };
   }
 
   const permission = await Notification.requestPermission();
+  let pushSubscribed = false;
+  let reason: string | undefined;
+
   if (permission === 'granted') {
     if (barberId) {
-      await syncPushSubscriptionForBarber(barberId);
+      const syncRes = await syncPushSubscriptionForBarber(barberId);
+      pushSubscribed = syncRes.subscribed;
+      reason = syncRes.reason;
     }
 
     if (upcomingAppointments.length > 0) {
@@ -171,7 +218,7 @@ export async function enableMobileNotifications(
       );
     }
   }
-  return permission;
+  return { permission, pushSubscribed, reason };
 }
 
 export async function notifyUpcomingAppointmentsInBar(
@@ -223,21 +270,51 @@ export async function notifyUpcomingAppointmentsInBar(
   }
 }
 
-export function notifyBarberAboutPublicBooking(appointmentId: string): void {
+export async function notifyBarberAboutPublicBooking(
+  appointmentId: string
+): Promise<void> {
   if (!appointmentId || typeof fetch === 'undefined') return;
-  void fetch('/api/push-notify', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ appointmentId }),
-  }).catch(() => {
+  try {
+    await fetch('/api/push-notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ appointmentId }),
+      keepalive: true,
+    });
+  } catch {
     // Não bloqueia confirmação do cliente caso o push falhe
-  });
+  }
 }
 
 export async function sendTestNotificationToBar(
   accessToken?: string,
   sampleAppointment?: Appointment
-): Promise<void> {
+): Promise<{ sent: number; error?: string }> {
+  if (accessToken) {
+    try {
+      const res = await fetch('/api/push-notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ test: true }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        sent?: number;
+        error?: string;
+      };
+      if (res.ok && (data.sent || 0) > 0) {
+        return { sent: data.sent || 1 };
+      }
+      if (data.error) {
+        return { sent: 0, error: data.error };
+      }
+    } catch {
+      // Fallback para notificação local abaixo
+    }
+  }
+
   if (sampleAppointment) {
     await showSystemNotification(
       'BarberPro — Lembrete de Agenda',
@@ -247,19 +324,12 @@ export async function sendTestNotificationToBar(
   } else {
     await showSystemNotification(
       'BarberPro — Alertas Ativos!',
-      'Notificações funcionando na barra do seu celular.',
+      'Notificações locais ativas (configure push_subscriptions/VAPID para app fechado).',
       `barberpro-test-${Date.now()}`
     );
   }
-
-  if (accessToken) {
-    void fetch('/api/push-notify', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({ test: true }),
-    }).catch(() => {});
-  }
+  return {
+    sent: 0,
+    error: 'Disparo apenas local: verifique push_subscriptions no Supabase e chaves VAPID na Vercel.',
+  };
 }
