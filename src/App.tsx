@@ -17,8 +17,13 @@ import { AgendaView } from './components/AgendaView';
 import {
   AppointmentNotificationBell,
   AppointmentToastBanner,
+  EnableNotificationBarBanner,
 } from './components/AppointmentNotifications';
-import { triggerBrowserNotification } from './utils/notifications';
+import {
+  notifyUpcomingAppointmentsInBar,
+  syncPushSubscriptionForBarber,
+  triggerBrowserNotification,
+} from './utils/notifications';
 import { DemoModeBanner } from './components/DemoModeBanner';
 import { InstallAppButton } from './components/InstallAppButton';
 import { SubscriptionCountdownBanner } from './components/SubscriptionCountdownBanner';
@@ -407,6 +412,13 @@ function DashboardApp() {
     };
   }, [session?.user.id]);
 
+  // Sincroniza assinatura Web Push + dispara resumo na barra de notificações quando permitido
+  useEffect(() => {
+    if (!session?.user.id || loadingTenant) return;
+    void syncPushSubscriptionForBarber(session.user.id);
+    void notifyUpcomingAppointmentsInBar(appointments);
+  }, [session?.user.id, loadingTenant, appointments]);
+
   // Atualiza cache local sempre que os dados autenticados mudarem
   useEffect(() => {
     if (!session?.user.id || loadingTenant) return;
@@ -688,6 +700,8 @@ function DashboardApp() {
           <div className="space-y-2.5 pt-4 border-t border-zinc-800">
             <AppointmentNotificationBell
               appointments={appointments}
+              barberId={session?.user.id}
+              accessToken={session?.access_token}
               onGoToAgenda={() => setActiveTab('agenda')}
             />
 
@@ -767,6 +781,8 @@ function DashboardApp() {
             <AppointmentNotificationBell
               compact
               appointments={appointments}
+              barberId={session?.user.id}
+              accessToken={session?.access_token}
               onGoToAgenda={() => setActiveTab('agenda')}
             />
 
@@ -809,6 +825,14 @@ function DashboardApp() {
             <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-xs text-red-300">
               {appError}
             </div>
+          )}
+
+          {/* Banner para ativar notificações na barra do celular */}
+          {isAuthenticated && (
+            <EnableNotificationBarBanner
+              barberId={session?.user.id}
+              appointments={appointments}
+            />
           )}
 
           {/* Notificação para o barbeiro sempre que houver agendamentos no painel */}

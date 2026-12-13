@@ -1,4 +1,5 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { notifyBarberAboutPublicBooking } from '../utils/notifications';
 import { isAdminEmail } from './subscriptionService';
 import type {
   Appointment,
@@ -394,6 +395,9 @@ export async function createAppointment(
     .single();
 
   if (error) throw new Error(error.message);
+  if (data?.id) {
+    notifyBarberAboutPublicBooking(String(data.id));
+  }
   return data as Appointment;
 }
 
@@ -411,6 +415,9 @@ export async function updateAppointmentStatus(
     .single();
 
   if (error) throw new Error(error.message);
+  if (data?.id) {
+    notifyBarberAboutPublicBooking(String(data.id));
+  }
   return data as Appointment;
 }
 
@@ -585,5 +592,8 @@ export async function createPublicAppointment(
     .single();
 
   if (error) throw new Error(error.message);
+  if (data?.id) {
+    notifyBarberAboutPublicBooking(String(data.id));
+  }
   return data as Appointment;
 }

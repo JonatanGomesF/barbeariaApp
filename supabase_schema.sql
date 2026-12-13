@@ -62,6 +62,7 @@ create table if not exists public.working_hours (
   unique (barber_id, day_of_week)
 );
 
+alter table public.working_hours add column if not exists barber_id uuid references public.profiles(id) on delete cascade;
 create index if not exists idx_working_hours_barber on public.working_hours(barber_id);
 
 -- 4. TABELA SERVICES (Serviços oferecidos por barbearia)
@@ -75,6 +76,7 @@ create table if not exists public.services (
   created_at timestamptz not null default now()
 );
 
+alter table public.services add column if not exists barber_id uuid references public.profiles(id) on delete cascade;
 create index if not exists idx_services_barber on public.services(barber_id);
 
 -- 5. TABELA CLIENTS (Cadastro de clientes isolado por barbearia)
@@ -87,6 +89,7 @@ create table if not exists public.clients (
   created_at timestamptz not null default now()
 );
 
+alter table public.clients add column if not exists barber_id uuid references public.profiles(id) on delete cascade;
 create index if not exists idx_clients_barber on public.clients(barber_id);
 
 -- 6. TABELA APPOINTMENTS (Agendamentos multi-tenant + autoagendamento público)
@@ -106,8 +109,24 @@ create table if not exists public.appointments (
   created_at timestamptz not null default now()
 );
 
+alter table public.appointments add column if not exists barber_id uuid references public.profiles(id) on delete cascade;
 create index if not exists idx_appointments_barber_date
   on public.appointments(barber_id, appointment_date);
+
+-- 7. TABELA PUSH_SUBSCRIPTIONS (Notificações Push na barra do celular do barbeiro)
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  barber_id uuid not null references public.profiles(id) on delete cascade,
+  endpoint text unique not null,
+  p256dh text not null,
+  auth text not null,
+  user_agent text default '',
+  created_at timestamptz not null default now()
+);
+
+alter table public.push_subscriptions add column if not exists barber_id uuid references public.profiles(id) on delete cascade;
+create index if not exists idx_push_subscriptions_barber
+  on public.push_subscriptions(barber_id);
 
 -- ============================================================================
 -- FUNÇÃO AUXILIAR ANTI-RECURSÃO PARA SUPER ADMIN
@@ -226,6 +245,7 @@ alter table public.working_hours enable row level security;
 alter table public.services enable row level security;
 alter table public.clients enable row level security;
 alter table public.appointments enable row level security;
+alter table public.push_subscriptions enable row level security;
 
 -- PROFILES
 drop policy if exists "profiles_select_own_or_admin_or_public_slug" on public.profiles;
@@ -323,6 +343,13 @@ create policy "appointments_barber_delete"
   on public.appointments for delete
   using (auth.uid() = barber_id);
 
+-- PUSH_SUBSCRIPTIONS
+drop policy if exists "push_subscriptions_barber_manage" on public.push_subscriptions;
+create policy "push_subscriptions_barber_manage"
+  on public.push_subscriptions for all
+  using (auth.uid() = barber_id)
+  with check (auth.uid() = barber_id);
+
 -- ============================================================================
 -- PERMISSÕES DE ACESSO (GRANTS) PARA ANON, AUTHENTICATED E SERVICE_ROLE
 -- ============================================================================
@@ -333,6 +360,7 @@ grant all on table public.working_hours to anon, authenticated, service_role;
 grant all on table public.services to anon, authenticated, service_role;
 grant all on table public.clients to anon, authenticated, service_role;
 grant all on table public.appointments to anon, authenticated, service_role;
+grant all on table public.push_subscriptions to anon, authenticated, service_role;
 grant all on all sequences in schema public to anon, authenticated, service_role;
 
 -- ============================================================================

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'barberpro-pwa-v1';
+const CACHE_NAME = 'barberpro-pwa-v2';
 const APP_SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -31,12 +31,10 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Nunca intercepta /api/* nem chamadas externas (Supabase, Mercado Pago, etc.)
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
     return;
   }
 
-  // Navegação SPA (HTML): Network-first com fallback para cache '/'
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -50,7 +48,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Assets estáticos (JS/CSS/imagens/fontes): Stale-while-revalidate para navegação instantânea
   event.respondWith(
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request)
@@ -68,15 +65,48 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
+// Recebe notificações Web Push mesmo com o app fechado e exibe na barra de notificações do celular
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'BarberPro — Novo Agendamento',
+    body: 'Você recebeu um novo agendamento na barbearia.',
+    tag: 'barberpro-booking',
+    url: '/',
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    } catch {
+      const txt = event.data.text();
+      if (txt) payload.body = txt;
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag: payload.tag,
+      renotify: true,
+      vibrate: [200, 100, 200],
+      data: { url: payload.url || '/' },
+    })
+  );
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ('focus' in client) return client.focus();
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow('/');
+        return self.clients.openWindow(targetUrl);
       }
     })
   );

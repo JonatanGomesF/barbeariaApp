@@ -1,7 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Bell, BellRing, CalendarCheck2, Clock, Sparkles, X } from 'lucide-react';
+import { Bell, BellRing, CalendarCheck2, CheckCircle2, Clock, Sparkles, X } from 'lucide-react';
 import type { Appointment } from '../types/database';
-import { formatBarberNotificationMessage } from '../utils/notifications';
+import {
+  enableMobileNotifications,
+  formatBarberNotificationMessage,
+  sendTestNotificationToBar,
+} from '../utils/notifications';
 
 interface AppointmentNotificationsProps {
   appointments: Appointment[];
@@ -19,10 +23,14 @@ function toLocalDateStr(date: Date): string {
 
 export function AppointmentNotificationBell({
   appointments,
+  barberId,
+  accessToken,
   onGoToAgenda,
   compact = false,
 }: {
   appointments: Appointment[];
+  barberId?: string;
+  accessToken?: string;
   onGoToAgenda: () => void;
   compact?: boolean;
 }) {
@@ -45,8 +53,7 @@ export function AppointmentNotificationBell({
   }, [appointments, todayStr]);
 
   const handleRequestPermission = async () => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    const res = await Notification.requestPermission();
+    const res = await enableMobileNotifications(barberId, upcomingScheduled);
     setPermState(res);
   };
 
@@ -111,7 +118,7 @@ export function AppointmentNotificationBell({
             {permState === 'default' && (
               <div className="px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/20 flex items-center justify-between gap-2">
                 <span className="text-[11px] text-amber-200">
-                  Receba alertas no celular quando um cliente agendar.
+                  Ative para receber na barra de notificações do celular.
                 </span>
                 <button
                   type="button"
@@ -120,6 +127,30 @@ export function AppointmentNotificationBell({
                 >
                   Ativar
                 </button>
+              </div>
+            )}
+
+            {permState === 'granted' && (
+              <div className="px-4 py-2 bg-emerald-500/10 border-b border-emerald-500/20 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-emerald-300 flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Alertas no celular ativos
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void sendTestNotificationToBar(accessToken, upcomingScheduled[0])
+                  }
+                  className="text-[10px] font-semibold text-emerald-200 underline underline-offset-2 cursor-pointer"
+                >
+                  Testar barra
+                </button>
+              </div>
+            )}
+
+            {permState === 'denied' && (
+              <div className="px-4 py-2 bg-red-500/10 border-b border-red-500/20 text-[11px] text-red-300">
+                Notificações bloqueadas no navegador. Libere nas configurações do site.
               </div>
             )}
 
@@ -160,6 +191,65 @@ export function AppointmentNotificationBell({
   );
 }
 
+export function EnableNotificationBarBanner({
+  barberId,
+  appointments,
+}: {
+  barberId?: string;
+  appointments: Appointment[];
+}) {
+  const [todayStr] = useState(() => toLocalDateStr(new Date()));
+  const [permState, setPermState] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported'
+  );
+  const [dismissed, setDismissed] = useState(false);
+
+  if (permState !== 'default' || dismissed) return null;
+
+  const upcomingScheduled = appointments
+    .filter((a) => a.status === 'scheduled' && a.appointment_date >= todayStr)
+    .sort((a, b) =>
+      `${a.appointment_date} ${a.start_time}`.localeCompare(
+        `${b.appointment_date} ${b.start_time}`
+      )
+    );
+
+  return (
+    <div className="mb-3 rounded-2xl bg-zinc-900 border border-zinc-800 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+      <div className="flex items-center gap-2.5 text-xs text-zinc-300">
+        <Bell className="w-4 h-4 text-amber-400 shrink-0" />
+        <span>
+          Ative as notificações para receber alertas na{' '}
+          <strong className="text-zinc-100">barra de notificações do seu celular</strong> quando
+          clientes agendarem.
+        </span>
+      </div>
+      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+        <button
+          type="button"
+          onClick={async () => {
+            const res = await enableMobileNotifications(barberId, upcomingScheduled);
+            setPermState(res);
+          }}
+          className="rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-3 py-1.5 text-xs cursor-pointer"
+        >
+          Ativar no Celular
+        </button>
+        <button
+          type="button"
+          onClick={() => setDismissed(true)}
+          aria-label="Dispensar"
+          className="p-1 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function AppointmentToastBanner({
   appointments,
   latestRealtimeAppointment,
@@ -181,7 +271,6 @@ export function AppointmentToastBanner({
 
   const currentIdsKey = upcomingScheduled.map((a) => a.id).join(',');
 
-  // Prioriza notificação em tempo real; senão mostra o próximo agendamento do painel
   const activeToast = latestRealtimeAppointment || upcomingScheduled[0] || null;
   const isRealtime = Boolean(latestRealtimeAppointment);
 
