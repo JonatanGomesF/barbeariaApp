@@ -11,6 +11,7 @@ import {
   Search,
   Shield,
   Sparkles,
+  Trash2,
   User,
   Users,
   X,
@@ -87,6 +88,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
   const [emailInput, setEmailInput] = useState('');
   const [trialDays, setTrialDays] = useState('3');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AdminUserRecord | null>(null);
 
   // Estado "Acompanhar ao Vivo"
   const [liveOpen, setLiveOpen] = useState(false);
@@ -273,7 +275,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
   }, [fetchUsers]);
 
   const runAction = async (
-    action: 'grant_trial' | 'activate' | 'revoke',
+    action: 'grant_trial' | 'activate' | 'revoke' | 'delete',
     email: string,
     days = 3
   ) => {
@@ -305,6 +307,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
         setEmailInput('');
       } else if (action === 'activate') {
         setFeedback(`Acesso de 30 dias liberado para ${cleanEmail}!`);
+      } else if (action === 'delete') {
+        setFeedback(`Barbearia ${cleanEmail} excluída do banco de dados.`);
+        setDeleteTarget(null);
       } else {
         setFeedback(`Acesso bloqueado para ${cleanEmail}.`);
       }
@@ -754,11 +759,26 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
                     )}
                   </div>
 
-                  <span
-                    className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${badge}`}
-                  >
-                    {badgeLabel}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${badge}`}
+                    >
+                      {badgeLabel}
+                    </span>
+
+                    {!u.is_admin && (
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => setDeleteTarget(u)}
+                        title={`Excluir ${u.email} do banco`}
+                        aria-label={`Excluir ${u.email}`}
+                        className="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {!u.is_admin && (
@@ -799,6 +819,70 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Modal de confirmação de exclusão permanente */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl bg-zinc-900 border border-red-500/30 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/30 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5 text-red-400" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-zinc-100">
+                    Excluir Barbearia do Banco
+                  </h3>
+                  <p className="text-xs text-zinc-400">
+                    Esta ação é permanente e não pode ser desfeita.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-xs space-y-1">
+              <p className="font-bold text-zinc-100">
+                {deleteTarget.display_name || 'Barbearia'}
+              </p>
+              <p className="text-zinc-400">{deleteTarget.email}</p>
+              <p className="text-red-300/90 pt-1">
+                Todos os agendamentos, serviços, clientes, horários e assinatura vinculados serão removidos.
+              </p>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={Boolean(busyKey)}
+                onClick={() => setDeleteTarget(null)}
+                className="flex-1 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold py-2.5 text-xs cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(busyKey)}
+                onClick={() => runAction('delete', deleteTarget.email)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-500 hover:bg-red-400 disabled:opacity-50 text-white font-bold py-2.5 text-xs cursor-pointer"
+              >
+                {busyKey === `delete:${deleteTarget.email.toLowerCase()}` ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Trash2 className="w-4 h-4" />
+                )}
+                Confirmar Exclusão
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

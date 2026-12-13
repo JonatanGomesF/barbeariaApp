@@ -180,6 +180,21 @@ export default async function handler(
         });
       }
 
+      if (action === 'delete') {
+        if (targetUser.id === caller.id) {
+          return sendJson(res, 400, {
+            error: 'Não é possível excluir a própria conta administradora.',
+          });
+        }
+        const { error: delErr } = await supabaseAdmin.auth.admin.deleteUser(
+          targetUser.id
+        );
+        if (delErr) {
+          return sendJson(res, 500, { error: delErr.message });
+        }
+        return sendJson(res, 200, { ok: true, deletedUserId: targetUser.id });
+      }
+
       const now = Date.now();
       let upsertPayload: Record<string, unknown>;
 
