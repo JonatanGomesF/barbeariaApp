@@ -419,8 +419,9 @@ export function AgendaView({
               return (
                 <div
                   key={apt.id}
-                  className="rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-amber-500/35 p-4 flex flex-col justify-between gap-3.5 transition-colors shadow-sm"
+                  className="rounded-2xl p-[1.5px] bg-gradient-to-br from-cyan-400 via-sky-500 to-pink-500 shadow-[0_0_24px_-6px_rgba(34,211,238,0.45),0_0_24px_-6px_rgba(236,72,153,0.45)] hover:shadow-[0_0_28px_-4px_rgba(34,211,238,0.65),0_0_28px_-4px_rgba(236,72,153,0.65)] transition-all"
                 >
+                  <div className="h-full rounded-[14.5px] bg-zinc-950/65 backdrop-blur-xl bg-gradient-to-br from-cyan-500/10 via-zinc-950/60 to-pink-500/10 border border-white/10 p-4 flex flex-col justify-between gap-3.5">
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <button
@@ -433,9 +434,9 @@ export function AgendaView({
                         {dayInfo.label}
                       </button>
 
-                      <span className="text-sm font-extrabold text-amber-400 tabular-nums">
+                      <span className="text-sm font-extrabold text-cyan-300 tabular-nums">
                         {apt.start_time}
-                        <span className="text-[11px] font-normal text-zinc-500">
+                        <span className="text-[11px] font-normal text-zinc-400">
                           {' '}
                           – {apt.end_time}
                         </span>
@@ -445,11 +446,11 @@ export function AgendaView({
                     <div>
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="text-base font-bold text-zinc-100 truncate flex items-center gap-1.5">
-                          <User className="w-4 h-4 text-amber-400 shrink-0" />
+                          <User className="w-4 h-4 text-pink-400 shrink-0" />
                           <span className="truncate">{apt.client_name}</span>
                         </h3>
                         {isOnlineBooking && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 border border-sky-500/30 px-2 py-0.5 text-[10px] font-semibold text-sky-300 shrink-0">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 px-2 py-0.5 text-[10px] font-semibold text-cyan-300 shrink-0">
                             <Sparkles className="w-2.5 h-2.5" />
                             Online
                           </span>
@@ -457,15 +458,15 @@ export function AgendaView({
                       </div>
 
                       {apt.client_phone && (
-                        <p className="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
-                          <Phone className="w-3 h-3 text-zinc-500" />
+                        <p className="text-xs text-zinc-300/80 flex items-center gap-1 mt-0.5">
+                          <Phone className="w-3 h-3 text-cyan-400/70" />
                           {apt.client_phone}
                         </p>
                       )}
                     </div>
 
-                    <div className="rounded-xl bg-zinc-950/80 border border-zinc-800/80 px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                      <span className="text-zinc-300 font-medium truncate">
+                    <div className="rounded-xl bg-white/5 backdrop-blur-md border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-zinc-200 font-medium truncate">
                         {apt.service?.name || 'Serviço personalizado'}
                       </span>
                       {apt.service?.price ? (
@@ -480,7 +481,7 @@ export function AgendaView({
                   </div>
 
                   {/* Ações diretas no card */}
-                  <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-zinc-800/70">
+                  <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-white/10">
                     <button
                       type="button"
                       disabled={isBusy}
@@ -520,10 +521,11 @@ export function AgendaView({
                         'Crie sua conta gratuita para cancelar agendamentos.'
                       )}
                       title="Cancelar agendamento"
-                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-zinc-800 hover:bg-red-500/20 hover:text-red-300 hover:border-red-500/30 border border-zinc-700 text-zinc-300 py-2 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-white/5 hover:bg-red-500/20 hover:text-red-300 hover:border-red-500/30 border border-white/15 text-zinc-200 py-2 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <XCircle className="w-3.5 h-3.5" />
                     </button>
+                  </div>
                   </div>
                 </div>
               );

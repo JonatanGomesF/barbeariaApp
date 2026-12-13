@@ -1,6 +1,5 @@
-const CACHE_NAME = 'barberpro-pwa-v2';
+const CACHE_NAME = 'barberpro-pwa-v3';
 const APP_SHELL = [
-  '/',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -35,9 +34,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Sempre busca HTML fresco da rede para evitar versões antigas presas no cache
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request, { cache: 'no-cache' }))
         .then((response) => {
           const copy = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put('/', copy));
