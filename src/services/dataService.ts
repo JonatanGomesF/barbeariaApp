@@ -40,6 +40,41 @@ export function addMinutesToTime(timeStr: string, minutesToAdd: number): string 
   return minutesToTime(timeToMinutes(timeStr) + minutesToAdd);
 }
 
+export interface TenantCacheSnapshot {
+  profile: Profile;
+  workingHours: ScheduleSettings[];
+  services: Service[];
+  clients: Client[];
+  appointments: Appointment[];
+  cachedAt: number;
+}
+
+const TENANT_CACHE_PREFIX = 'barberpro_tenant_v1_';
+
+export function readTenantCache(userId: string): TenantCacheSnapshot | null {
+  try {
+    const raw = localStorage.getItem(`${TENANT_CACHE_PREFIX}${userId}`);
+    if (!raw) return null;
+    return JSON.parse(raw) as TenantCacheSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function writeTenantCache(
+  userId: string,
+  snapshot: Omit<TenantCacheSnapshot, 'cachedAt'>
+): void {
+  try {
+    localStorage.setItem(
+      `${TENANT_CACHE_PREFIX}${userId}`,
+      JSON.stringify({ ...snapshot, cachedAt: Date.now() })
+    );
+  } catch {
+    // Ignora caso localStorage esteja cheio ou indisponível
+  }
+}
+
 /**
  * Garante que um barbeiro recém-cadastrado tenha perfil, horários e serviços iniciais no Supabase.
  */
@@ -48,20 +83,12 @@ export async function ensureProfileAndSeed(
   email: string,
   metadata?: { barbershop_name?: string; phone?: string }
 ): Promise<Profile> {
-  const { data: existingProfile } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', userId)
-    .maybeSingle();
+  const [{ data: existingProfile }, { data: existingSub }] = await Promise.all([
+    supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
+    supabase.from('subscriptions').select('id').eq('user_id', userId).maybeSingle(),
+  ]);
 
   const isAdmin = isAdminEmail(email);
-
-  // Garante registro inicial de assinatura caso o trigger ainda não tenha criado
-  const { data: existingSub } = await supabase
-    .from('subscriptions')
-    .select('id')
-    .eq('user_id', userId)
-    .maybeSingle();
 
   if (!existingSub) {
     await supabase.from('subscriptions').insert({
@@ -108,12 +135,13 @@ export async function ensureProfileAndSeed(
     throw new Error(profileError?.message || 'Erro ao inicializar perfil da barbearia.');
   }
 
-  // Seed de horários padrão caso ainda não existam
-  const { data: existingHours } = await supabase
-    .from('working_hours')
-    .select('id')
-    .eq('barber_id', userId)
-    .limit(1);
+  // Seed de horários e serviços padrão em paralelo
+  const [{ data: existingHours }, { data: existingServices }] = await Promise.all([
+    supabase.from('working_hours').select('id').eq('barber_id', userId).limit(1),
+    supabase.from('services').select('id').eq('barber_id', userId).limit(1),
+  ]);
+
+  const seedOps: PromiseLike<unknown>[] = [];
 
   if (!existingHours || existingHours.length === 0) {
     const defaultHours = [0, 1, 2, 3, 4, 5, 6].map((day) => ({
@@ -125,23 +153,22 @@ export async function ensureProfileAndSeed(
       break_start: day === 0 ? null : '12:00',
       break_end: day === 0 ? null : '13:00',
     }));
-    await supabase.from('working_hours').insert(defaultHours);
+    seedOps.push(supabase.from('working_hours').insert(defaultHours));
   }
 
-  // Seed de serviços iniciais caso ainda não existam
-  const { data: existingServices } = await supabase
-    .from('services')
-    .select('id')
-    .eq('barber_id', userId)
-    .limit(1);
-
   if (!existingServices || existingServices.length === 0) {
-    await supabase.from('services').insert([
-      { barber_id: userId, name: 'Corte Masculino', price: 45, duration_minutes: 30, active: true },
-      { barber_id: userId, name: 'Barba Navalhada', price: 35, duration_minutes: 30, active: true },
-      { barber_id: userId, name: 'Combo Corte + Barba', price: 70, duration_minutes: 60, active: true },
-      { barber_id: userId, name: 'Sobrancelha', price: 15, duration_minutes: 15, active: true },
-    ]);
+    seedOps.push(
+      supabase.from('services').insert([
+        { barber_id: userId, name: 'Corte Masculino', price: 45, duration_minutes: 30, active: true },
+        { barber_id: userId, name: 'Barba Navalhada', price: 35, duration_minutes: 30, active: true },
+        { barber_id: userId, name: 'Combo Corte + Barba', price: 70, duration_minutes: 60, active: true },
+        { barber_id: userId, name: 'Sobrancelha', price: 15, duration_minutes: 15, active: true },
+      ])
+    );
+  }
+
+  if (seedOps.length > 0) {
+    await Promise.all(seedOps);
   }
 
   return createdProfile as Profile;

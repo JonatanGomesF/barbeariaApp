@@ -334,3 +334,19 @@ grant all on table public.services to anon, authenticated, service_role;
 grant all on table public.clients to anon, authenticated, service_role;
 grant all on table public.appointments to anon, authenticated, service_role;
 grant all on all sequences in schema public to anon, authenticated, service_role;
+
+-- ============================================================================
+-- REALTIME (NOTIFICAÇÕES INSTANTÂNEAS DE NOVOS AGENDAMENTOS)
+-- ============================================================================
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'appointments'
+  ) then
+    alter publication supabase_realtime add table public.appointments;
+  end if;
+end $$;

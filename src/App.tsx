@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Route, Routes, useParams } from 'react-router-dom';
 import type { Session } from '@supabase/supabase-js';
 import {
@@ -13,19 +13,16 @@ import {
   ShieldAlert,
   Users,
 } from 'lucide-react';
-import { AdminView } from './components/AdminView';
 import { AgendaView } from './components/AgendaView';
-import { AuthEmailScreen } from './components/AuthEmailScreen';
-import { ClientesView } from './components/ClientesView';
+import {
+  AppointmentNotificationBell,
+  AppointmentToastBanner,
+} from './components/AppointmentNotifications';
+import { triggerBrowserNotification } from './utils/notifications';
 import { DemoModeBanner } from './components/DemoModeBanner';
-import { DisponibilidadeView } from './components/DisponibilidadeView';
-import { LinkPublicoBooking } from './components/LinkPublicoBooking';
-import { PaywallPixScreen } from './components/PaywallPixScreen';
-import { RelatoriosView } from './components/RelatoriosView';
-import { ServicosView } from './components/ServicosView';
+import { InstallAppButton } from './components/InstallAppButton';
 import { SubscriptionCountdownBanner } from './components/SubscriptionCountdownBanner';
 import { TrialCountdownBanner } from './components/TrialCountdownBanner';
-import { WhatsAppConfirmModal } from './components/WhatsAppConfirmModal';
 import { useRequireAuth } from './hooks/useRequireAuth';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
@@ -40,11 +37,13 @@ import {
   getClients,
   getServices,
   getWorkingHours,
+  readTenantCache,
   saveWorkingHours,
   updateAppointmentStatus,
   updateBarbershopProfile,
   updateClient,
   updateService,
+  writeTenantCache,
 } from './services/dataService';
 import {
   DEMO_CLIENTS,
@@ -66,6 +65,45 @@ import type {
   Service,
 } from './types/database';
 
+// Lazy-loaded chunks + funções de prefetch para navegação instantânea
+const loadDisponibilidade = () => import('./components/DisponibilidadeView');
+const loadServicos = () => import('./components/ServicosView');
+const loadClientes = () => import('./components/ClientesView');
+const loadRelatorios = () => import('./components/RelatoriosView');
+const loadAdmin = () => import('./components/AdminView');
+const loadLinkPublico = () => import('./components/LinkPublicoBooking');
+const loadPaywall = () => import('./components/PaywallPixScreen');
+const loadAuthModal = () => import('./components/AuthEmailScreen');
+const loadWhatsAppModal = () => import('./components/WhatsAppConfirmModal');
+
+const DisponibilidadeView = lazy(() =>
+  loadDisponibilidade().then((m) => ({ default: m.DisponibilidadeView }))
+);
+const ServicosView = lazy(() =>
+  loadServicos().then((m) => ({ default: m.ServicosView }))
+);
+const ClientesView = lazy(() =>
+  loadClientes().then((m) => ({ default: m.ClientesView }))
+);
+const RelatoriosView = lazy(() =>
+  loadRelatorios().then((m) => ({ default: m.RelatoriosView }))
+);
+const AdminView = lazy(() =>
+  loadAdmin().then((m) => ({ default: m.AdminView }))
+);
+const LinkPublicoBooking = lazy(() =>
+  loadLinkPublico().then((m) => ({ default: m.LinkPublicoBooking }))
+);
+const PaywallPixScreen = lazy(() =>
+  loadPaywall().then((m) => ({ default: m.PaywallPixScreen }))
+);
+const AuthEmailScreen = lazy(() =>
+  loadAuthModal().then((m) => ({ default: m.AuthEmailScreen }))
+);
+const WhatsAppConfirmModal = lazy(() =>
+  loadWhatsAppModal().then((m) => ({ default: m.WhatsAppConfirmModal }))
+);
+
 type TabKey =
   | 'agenda'
   | 'disponibilidade'
@@ -75,6 +113,31 @@ type TabKey =
   | 'link-publico'
   | 'admin';
 
+function prefetchTab(tab: TabKey): void {
+  switch (tab) {
+    case 'disponibilidade':
+      void loadDisponibilidade();
+      break;
+    case 'servicos':
+      void loadServicos();
+      break;
+    case 'clientes':
+      void loadClientes();
+      break;
+    case 'relatorios':
+      void loadRelatorios();
+      break;
+    case 'link-publico':
+      void loadLinkPublico();
+      break;
+    case 'admin':
+      void loadAdmin();
+      break;
+    default:
+      break;
+  }
+}
+
 const DEFAULT_DEMO_ACCESS: AccessEvaluation = {
   hasAccess: true,
   isAdmin: false,
@@ -83,9 +146,34 @@ const DEFAULT_DEMO_ACCESS: AccessEvaluation = {
   subscription: null,
 };
 
+function ViewSkeleton() {
+  return (
+    <div className="space-y-4 animate-pulse">
+      <div className="h-8 w-56 rounded-xl bg-zinc-900" />
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="h-20 rounded-2xl bg-zinc-900" />
+        <div className="h-20 rounded-2xl bg-zinc-900" />
+        <div className="h-20 rounded-2xl bg-zinc-900" />
+        <div className="h-20 rounded-2xl bg-zinc-900" />
+      </div>
+      <div className="h-64 rounded-2xl bg-zinc-900" />
+    </div>
+  );
+}
+
 function PublicBookingRoute() {
   const { slug = 'dom-navalha' } = useParams<{ slug: string }>();
-  return <LinkPublicoBooking slug={slug} />;
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-zinc-950 flex items-center justify-center p-4 text-sm text-zinc-400">
+          Carregando agenda da barbearia...
+        </div>
+      }
+    >
+      <LinkPublicoBooking slug={slug} />
+    </Suspense>
+  );
 }
 
 function DashboardApp() {
@@ -99,6 +187,11 @@ function DashboardApp() {
   const [clients, setClients] = useState<Client[]>(DEMO_CLIENTS);
   const [appointments, setAppointments] = useState<Appointment[]>(() => buildDemoAppointments());
 
+  const servicesRef = useRef<Service[]>(services);
+  useEffect(() => {
+    servicesRef.current = services;
+  }, [services]);
+
   // Avaliação de assinatura seguindo exatamente a lógica de subscriptionService
   const [accessEval, setAccessEval] = useState<AccessEvaluation>(DEFAULT_DEMO_ACCESS);
   const [isExpiringSoon, setIsExpiringSoon] = useState(false);
@@ -107,7 +200,9 @@ function DashboardApp() {
   const [loadingTenant, setLoadingTenant] = useState(false);
   const [appError, setAppError] = useState<string | null>(null);
 
-  // Modais
+  // Notificações & Modais
+  const [latestRealtimeAppointment, setLatestRealtimeAppointment] =
+    useState<Appointment | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authPromptMessage, setAuthPromptMessage] = useState<string | null>(null);
   const [voluntaryPaywallOpen, setVoluntaryPaywallOpen] = useState(false);
@@ -118,12 +213,32 @@ function DashboardApp() {
   const { requireAuthAction } = useRequireAuth({
     isAuthenticated,
     onRequireAuth: (friendlyMessage) => {
+      void loadAuthModal();
       setAuthPromptMessage(
         friendlyMessage || 'Crie sua conta gratuita para salvar alterações e gerenciar sua barbearia.'
       );
       setAuthModalOpen(true);
     },
   });
+
+  // Prefetch silencioso das demais abas após o carregamento inicial
+  useEffect(() => {
+    const runPrefetch = () => {
+      void loadDisponibilidade();
+      void loadServicos();
+      void loadClientes();
+      void loadRelatorios();
+      void loadWhatsAppModal();
+      void loadAuthModal();
+    };
+
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(runPrefetch, { timeout: 1500 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = globalThis.setTimeout(runPrefetch, 600);
+    return () => globalThis.clearTimeout(timer);
+  }, []);
 
   const resetToDemoMode = useCallback(() => {
     setProfile(DEMO_PROFILE);
@@ -133,6 +248,7 @@ function DashboardApp() {
     setAppointments(buildDemoAppointments());
     setAccessEval(DEFAULT_DEMO_ACCESS);
     setIsExpiringSoon(false);
+    setLatestRealtimeAppointment(null);
     setActiveTab('agenda');
   }, []);
 
@@ -142,7 +258,9 @@ function DashboardApp() {
     const expIso = evalResult.subscription?.subscription_expires_at;
     if (evalResult.status === 'active' && expIso) {
       const remainingMs = Date.parse(expIso) - Date.now();
-      setIsExpiringSoon(Number.isFinite(remainingMs) && remainingMs > 0 && remainingMs <= 5 * 86400_000);
+      setIsExpiringSoon(
+        Number.isFinite(remainingMs) && remainingMs > 0 && remainingMs <= 5 * 86400_000
+      );
     } else {
       setIsExpiringSoon(false);
     }
@@ -151,16 +269,27 @@ function DashboardApp() {
 
   const loadAuthenticatedTenant = useCallback(
     async (activeSession: Session) => {
-      setLoadingTenant(true);
+      const user = activeSession.user;
+      const cached = readTenantCache(user.id);
+      if (cached) {
+        setProfile(cached.profile);
+        setWorkingHours(cached.workingHours);
+        setServices(cached.services);
+        setClients(cached.clients);
+        setAppointments(cached.appointments);
+      } else {
+        setLoadingTenant(true);
+      }
+
       setAppError(null);
       try {
-        const user = activeSession.user;
         const metadata = user.user_metadata as
           | { barbershop_name?: string; phone?: string }
           | undefined;
-        const loadedProfile = await ensureProfileAndSeed(user.id, user.email || '', metadata);
 
-        const [wh, srvs, clis, apts] = await Promise.all([
+        // Dispara todas as consultas em paralelo (sem waterfall!)
+        const [loadedProfile, wh, srvs, clis, apts] = await Promise.all([
+          ensureProfileAndSeed(user.id, user.email || '', metadata),
           getWorkingHours(user.id),
           getServices(user.id),
           getClients(user.id),
@@ -168,11 +297,23 @@ function DashboardApp() {
           refreshAccessEvaluation(user.id, user.email),
         ]);
 
+        // Caso seja um usuário recém-seedado em ensureProfileAndSeed, busca horários/serviços se vierem vazios
+        const finalWh = wh.length > 0 ? wh : await getWorkingHours(user.id);
+        const finalSrvs = srvs.length > 0 ? srvs : await getServices(user.id);
+
         setProfile(loadedProfile);
-        setWorkingHours(wh);
-        setServices(srvs);
+        setWorkingHours(finalWh);
+        setServices(finalSrvs);
         setClients(clis);
         setAppointments(apts);
+
+        writeTenantCache(user.id, {
+          profile: loadedProfile,
+          workingHours: finalWh,
+          services: finalSrvs,
+          clients: clis,
+          appointments: apts,
+        });
       } catch (err) {
         setAppError(err instanceof Error ? err.message : 'Erro ao carregar dados da barbearia.');
       } finally {
@@ -213,6 +354,72 @@ function DashboardApp() {
     };
   }, [loadAuthenticatedTenant, resetToDemoMode]);
 
+  // Realtime Supabase: notifica o barbeiro instantaneamente quando chega um novo agendamento
+  useEffect(() => {
+    if (!isSupabaseConfigured || !session?.user.id) return;
+    const barberId = session.user.id;
+
+    const channel = supabase
+      .channel(`appointments-barber-${barberId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'appointments',
+          filter: `barber_id=eq.${barberId}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const raw = payload.new as Appointment;
+            const matchedService =
+              servicesRef.current.find((s) => s.id === raw.service_id) || null;
+            const enriched: Appointment = { ...raw, service: matchedService };
+
+            setAppointments((prev) => {
+              if (prev.some((a) => a.id === enriched.id)) return prev;
+              return [...prev, enriched];
+            });
+
+            if (enriched.status === 'scheduled') {
+              setLatestRealtimeAppointment(enriched);
+              void triggerBrowserNotification(enriched);
+            }
+          } else if (payload.eventType === 'UPDATE') {
+            const raw = payload.new as Appointment;
+            const matchedService =
+              servicesRef.current.find((s) => s.id === raw.service_id) || null;
+            setAppointments((prev) =>
+              prev.map((a) => (a.id === raw.id ? { ...raw, service: matchedService } : a))
+            );
+          } else if (payload.eventType === 'DELETE') {
+            const oldRow = payload.old as { id?: string };
+            if (oldRow?.id) {
+              setAppointments((prev) => prev.filter((a) => a.id !== oldRow.id));
+            }
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [session?.user.id]);
+
+  // Atualiza cache local sempre que os dados autenticados mudarem
+  useEffect(() => {
+    if (!session?.user.id || loadingTenant) return;
+    if (profile.id !== session.user.id) return;
+    writeTenantCache(session.user.id, {
+      profile,
+      workingHours,
+      services,
+      clients,
+      appointments,
+    });
+  }, [session?.user.id, loadingTenant, profile, workingHours, services, clients, appointments]);
+
   const handleSignOut = async () => {
     if (isSupabaseConfigured) {
       await supabase.auth.signOut();
@@ -236,7 +443,10 @@ function DashboardApp() {
     notes?: string;
   }) => {
     const created = await createAppointment(profile.id, payload);
-    setAppointments((prev) => [...prev, created]);
+    setAppointments((prev) =>
+      prev.some((a) => a.id === created.id) ? prev : [...prev, created]
+    );
+    setLatestRealtimeAppointment(created);
   };
 
   const handleUpdateAppointmentStatus = async (
@@ -319,46 +529,52 @@ function DashboardApp() {
     );
   }
 
-  // Paywall obrigatório quando autenticado, não-admin e sem acesso (trial/ciclo expirado)
+  // Paywall obrigatório quando autenticado, não-admin e sem acesso
   if (isAuthenticated && session && !accessEval.hasAccess) {
     return (
-      <PaywallPixScreen
-        accessToken={session.access_token}
-        userEmail={session.user.email || ''}
-        subscription={accessEval.subscription}
-        onPaymentConfirmed={() => {
-          refreshAccessEvaluation(session.user.id, session.user.email);
-        }}
-        onSignOut={handleSignOut}
-      />
+      <Suspense fallback={<ViewSkeleton />}>
+        <PaywallPixScreen
+          accessToken={session.access_token}
+          userEmail={session.user.email || ''}
+          subscription={accessEval.subscription}
+          onPaymentConfirmed={() => {
+            void refreshAccessEvaluation(session.user.id, session.user.email);
+          }}
+          onSignOut={handleSignOut}
+        />
+      </Suspense>
     );
   }
 
-  // Paywall voluntário (durante o período de teste ou renovação antecipada)
+  // Paywall voluntário
   if (isAuthenticated && session && voluntaryPaywallOpen) {
     return (
-      <PaywallPixScreen
-        accessToken={session.access_token}
-        userEmail={session.user.email || ''}
-        subscription={accessEval.subscription}
-        canReturnToTrial={accessEval.hasAccess}
-        onReturnToTrial={() => setVoluntaryPaywallOpen(false)}
-        onPaymentConfirmed={() => {
-          setVoluntaryPaywallOpen(false);
-          refreshAccessEvaluation(session.user.id, session.user.email);
-        }}
-        onSignOut={handleSignOut}
-      />
+      <Suspense fallback={<ViewSkeleton />}>
+        <PaywallPixScreen
+          accessToken={session.access_token}
+          userEmail={session.user.email || ''}
+          subscription={accessEval.subscription}
+          canReturnToTrial={accessEval.hasAccess}
+          onReturnToTrial={() => setVoluntaryPaywallOpen(false)}
+          onPaymentConfirmed={() => {
+            setVoluntaryPaywallOpen(false);
+            void refreshAccessEvaluation(session.user.id, session.user.email);
+          }}
+          onSignOut={handleSignOut}
+        />
+      </Suspense>
     );
   }
 
-  // Prévia interativa do Link Público dentro do próprio dashboard
+  // Prévia interativa do Link Público
   if (activeTab === 'link-publico') {
     return (
-      <LinkPublicoBooking
-        slug={profile.slug}
-        onBackToDashboard={() => setActiveTab('agenda')}
-      />
+      <Suspense fallback={<ViewSkeleton />}>
+        <LinkPublicoBooking
+          slug={profile.slug}
+          onBackToDashboard={() => setActiveTab('agenda')}
+        />
+      </Suspense>
     );
   }
 
@@ -419,6 +635,8 @@ function DashboardApp() {
                   <button
                     key={item.id}
                     type="button"
+                    onMouseEnter={() => prefetchTab(item.id)}
+                    onFocus={() => prefetchTab(item.id)}
                     onClick={() => setActiveTab(item.id)}
                     className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                       active
@@ -434,6 +652,8 @@ function DashboardApp() {
 
               <button
                 type="button"
+                onMouseEnter={() => prefetchTab('link-publico')}
+                onFocus={() => prefetchTab('link-publico')}
                 onClick={() => setActiveTab('link-publico')}
                 className="w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-xs font-semibold text-zinc-400 hover:text-amber-300 hover:bg-zinc-900 transition-colors cursor-pointer"
               >
@@ -449,6 +669,8 @@ function DashboardApp() {
               {userIsAdmin && (
                 <button
                   type="button"
+                  onMouseEnter={() => prefetchTab('admin')}
+                  onFocus={() => prefetchTab('admin')}
                   onClick={() => setActiveTab('admin')}
                   className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                     activeTab === 'admin'
@@ -463,7 +685,14 @@ function DashboardApp() {
             </nav>
           </div>
 
-          <div className="space-y-3 pt-4 border-t border-zinc-800">
+          <div className="space-y-2.5 pt-4 border-t border-zinc-800">
+            <AppointmentNotificationBell
+              appointments={appointments}
+              onGoToAgenda={() => setActiveTab('agenda')}
+            />
+
+            <InstallAppButton />
+
             {isAuthenticated ? (
               <>
                 {!userIsAdmin && (
@@ -518,12 +747,12 @@ function DashboardApp() {
 
         {/* Header Mobile */}
         <header className="md:hidden flex items-center justify-between px-4 py-3 border-b border-zinc-800 bg-zinc-950/90 sticky top-0 z-30 backdrop-blur-md">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
               <Scissors className="w-4 h-4 text-amber-400" />
             </div>
-            <div>
-              <p className="text-xs font-bold text-zinc-100 leading-tight">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-zinc-100 leading-tight truncate">
                 {profile.barbershop_name}
               </p>
               <p className="text-[10px] text-zinc-400">
@@ -532,7 +761,15 @@ function DashboardApp() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <InstallAppButton compact />
+
+            <AppointmentNotificationBell
+              compact
+              appointments={appointments}
+              onGoToAgenda={() => setActiveTab('agenda')}
+            />
+
             {userIsAdmin && (
               <button
                 type="button"
@@ -574,60 +811,70 @@ function DashboardApp() {
             </div>
           )}
 
-          {activeTab === 'agenda' && (
-            <AgendaView
-              profile={profile}
-              appointments={appointments}
-              services={services}
-              clients={clients}
-              workingHours={workingHours}
-              requireAuthAction={requireAuthAction}
-              onCreateAppointment={handleCreateAppointment}
-              onUpdateStatus={handleUpdateAppointmentStatus}
-              onDeleteAppointment={handleDeleteAppointment}
-              onOpenWhatsApp={(apt) => setWhatsAppTarget(apt)}
-              onPreviewPublicLink={() => setActiveTab('link-publico')}
-            />
-          )}
+          {/* Notificação para o barbeiro sempre que houver agendamentos no painel */}
+          <AppointmentToastBanner
+            appointments={appointments}
+            latestRealtimeAppointment={latestRealtimeAppointment}
+            onDismissRealtime={() => setLatestRealtimeAppointment(null)}
+            onGoToAgenda={() => setActiveTab('agenda')}
+          />
 
-          {activeTab === 'disponibilidade' && (
-            <DisponibilidadeView
-              key={`${profile.id}-${profile.default_slot_minutes}-${workingHours.length}`}
-              profile={profile}
-              workingHours={workingHours}
-              requireAuthAction={requireAuthAction}
-              onSave={handleSaveWorkingHours}
-            />
-          )}
+          <Suspense fallback={<ViewSkeleton />}>
+            {activeTab === 'agenda' && (
+              <AgendaView
+                profile={profile}
+                appointments={appointments}
+                services={services}
+                clients={clients}
+                workingHours={workingHours}
+                requireAuthAction={requireAuthAction}
+                onCreateAppointment={handleCreateAppointment}
+                onUpdateStatus={handleUpdateAppointmentStatus}
+                onDeleteAppointment={handleDeleteAppointment}
+                onOpenWhatsApp={(apt) => setWhatsAppTarget(apt)}
+                onPreviewPublicLink={() => setActiveTab('link-publico')}
+              />
+            )}
 
-          {activeTab === 'servicos' && (
-            <ServicosView
-              services={services}
-              requireAuthAction={requireAuthAction}
-              onCreateService={handleCreateService}
-              onUpdateService={handleUpdateService}
-              onDeleteService={handleDeleteService}
-            />
-          )}
+            {activeTab === 'disponibilidade' && (
+              <DisponibilidadeView
+                key={`${profile.id}-${profile.default_slot_minutes}-${workingHours.length}`}
+                profile={profile}
+                workingHours={workingHours}
+                requireAuthAction={requireAuthAction}
+                onSave={handleSaveWorkingHours}
+              />
+            )}
 
-          {activeTab === 'clientes' && (
-            <ClientesView
-              clients={clients}
-              appointments={appointments}
-              requireAuthAction={requireAuthAction}
-              onCreateClient={handleCreateClient}
-              onUpdateClient={handleUpdateClient}
-              onDeleteClient={handleDeleteClient}
-            />
-          )}
+            {activeTab === 'servicos' && (
+              <ServicosView
+                services={services}
+                requireAuthAction={requireAuthAction}
+                onCreateService={handleCreateService}
+                onUpdateService={handleUpdateService}
+                onDeleteService={handleDeleteService}
+              />
+            )}
 
-          {activeTab === 'relatorios' && (
-            <RelatoriosView appointments={appointments} services={services} />
-          )}
+            {activeTab === 'clientes' && (
+              <ClientesView
+                clients={clients}
+                appointments={appointments}
+                requireAuthAction={requireAuthAction}
+                onCreateClient={handleCreateClient}
+                onUpdateClient={handleUpdateClient}
+                onDeleteClient={handleDeleteClient}
+              />
+            )}
 
-          {activeTab === 'admin' && userIsAdmin && session && (
-            <AdminView accessToken={session.access_token} />
-          )}
+            {activeTab === 'relatorios' && (
+              <RelatoriosView appointments={appointments} services={services} />
+            )}
+
+            {activeTab === 'admin' && userIsAdmin && session && (
+              <AdminView accessToken={session.access_token} />
+            )}
+          </Suspense>
         </main>
       </div>
 
@@ -640,6 +887,7 @@ function DashboardApp() {
             <button
               key={item.id}
               type="button"
+              onTouchStart={() => prefetchTab(item.id)}
               onClick={() => setActiveTab(item.id)}
               className={`flex flex-col items-center justify-center py-2.5 gap-1 text-[10px] font-medium cursor-pointer ${
                 active ? 'text-amber-400' : 'text-zinc-500'
@@ -653,25 +901,33 @@ function DashboardApp() {
       </nav>
 
       {/* Modais */}
-      <AuthEmailScreen
-        isOpen={authModalOpen}
-        promptMessage={authPromptMessage}
-        onClose={() => {
-          setAuthModalOpen(false);
-          setAuthPromptMessage(null);
-        }}
-        onAuthenticated={() => {
-          setAuthModalOpen(false);
-          setAuthPromptMessage(null);
-        }}
-      />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthEmailScreen
+            isOpen={authModalOpen}
+            promptMessage={authPromptMessage}
+            onClose={() => {
+              setAuthModalOpen(false);
+              setAuthPromptMessage(null);
+            }}
+            onAuthenticated={() => {
+              setAuthModalOpen(false);
+              setAuthPromptMessage(null);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <WhatsAppConfirmModal
-        key={whatsAppTarget?.id || 'none'}
-        appointment={whatsAppTarget}
-        barbershopName={profile.barbershop_name}
-        onClose={() => setWhatsAppTarget(null)}
-      />
+      {whatsAppTarget && (
+        <Suspense fallback={null}>
+          <WhatsAppConfirmModal
+            key={whatsAppTarget.id}
+            appointment={whatsAppTarget}
+            barbershopName={profile.barbershop_name}
+            onClose={() => setWhatsAppTarget(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
