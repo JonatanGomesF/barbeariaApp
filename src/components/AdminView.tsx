@@ -1,15 +1,21 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
+  CalendarDays,
   CheckCircle2,
   Clock,
   Gift,
   Loader2,
+  Radio,
   RefreshCw,
   Search,
   Shield,
+  Sparkles,
+  User,
   Users,
+  X,
 } from 'lucide-react';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 export interface AdminUserRecord {
   user_id: string;
@@ -24,6 +30,23 @@ export interface AdminUserRecord {
   amount_paid: number | null;
 }
 
+export interface AdminLiveAppointment {
+  id: string;
+  barber_id: string;
+  barber_email: string;
+  barbershop_name: string;
+  client_name: string;
+  client_phone: string;
+  service_name: string;
+  service_price: number | null;
+  appointment_date: string;
+  start_time: string;
+  end_time: string;
+  status: string;
+  notes: string;
+  created_at: string;
+}
+
 interface AdminViewProps {
   accessToken: string;
 }
@@ -33,6 +56,24 @@ function formatDateBR(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
   return d.toLocaleDateString('pt-BR');
+}
+
+function formatAppointmentDayBR(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-');
+  if (!y || !m || !d) return dateStr;
+  return `${d}/${m}/${y}`;
+}
+
+function formatRelativeAgo(iso: string, nowMs: number): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - Date.parse(iso)) / 1000));
+  if (diffSec < 30) return 'agora mesmo';
+  if (diffSec < 60) return `há ${diffSec}s`;
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `há ${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `há ${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  return `há ${days}d`;
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
@@ -46,6 +87,133 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
   const [emailInput, setEmailInput] = useState('');
   const [trialDays, setTrialDays] = useState('3');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  // Estado "Acompanhar ao Vivo"
+  const [liveOpen, setLiveOpen] = useState(false);
+  const [liveAppointments, setLiveAppointments] = useState<AdminLiveAppointment[]>([]);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveSearch, setLiveSearch] = useState('');
+  const [newArrivalIds, setNewArrivalIds] = useState<string[]>([]);
+  const knownIdsRef = useRef<Set<string> | null>(null);
+
+  const fetchLiveAppointments = useCallback(async () => {
+    const res = await fetch('/api/admin-subscriptions?live=1', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      appointments?: AdminLiveAppointment[];
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || `Erro ao acompanhar agendamentos (${res.status}).`);
+    }
+    return data.appointments || [];
+  }, [accessToken]);
+
+  const refreshLive = useCallback(
+    async (silent = false) => {
+      if (!silent) setLiveLoading(true);
+      setLiveError(null);
+      try {
+        const list = await fetchLiveAppointments();
+        setNowMs(Date.now());
+        if (knownIdsRef.current === null) {
+          knownIdsRef.current = new Set(list.map((a) => a.id));
+        } else {
+          const newlyAdded = list.filter((a) => !knownIdsRef.current!.has(a.id));
+          if (newlyAdded.length > 0) {
+            newlyAdded.forEach((a) => knownIdsRef.current!.add(a.id));
+            setNewArrivalIds((prev) => [
+              ...newlyAdded.map((a) => a.id),
+              ...prev,
+            ].slice(0, 30));
+          }
+        }
+        setLiveAppointments(list);
+      } catch (err) {
+        if (!silent) {
+          setLiveError(
+            err instanceof Error ? err.message : 'Erro ao carregar feed ao vivo.'
+          );
+        }
+      } finally {
+        if (!silent) setLiveLoading(false);
+      }
+    },
+    [fetchLiveAppointments]
+  );
+
+  useEffect(() => {
+    if (!liveOpen) {
+      knownIdsRef.current = null;
+      return;
+    }
+
+    let active = true;
+    fetchLiveAppointments()
+      .then((list) => {
+        if (!active) return;
+        setLiveError(null);
+        setNowMs(Date.now());
+        if (knownIdsRef.current === null) {
+          knownIdsRef.current = new Set(list.map((a) => a.id));
+        }
+        setLiveAppointments(list);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLiveError(
+          err instanceof Error ? err.message : 'Erro ao carregar feed ao vivo.'
+        );
+      })
+      .finally(() => {
+        if (active) setLiveLoading(false);
+      });
+
+    // Atualiza automaticamente a cada 4 segundos enquanto estiver no modo Ao Vivo
+    const timer = window.setInterval(() => {
+      void refreshLive(true);
+    }, 4000);
+
+    // Gatilho instantâneo via Supabase Realtime sempre que qualquer barbearia receber agendamento
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    if (isSupabaseConfigured) {
+      channel = supabase
+        .channel('admin-live-appointments')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'appointments' },
+          () => {
+            void refreshLive(true);
+          }
+        )
+        .subscribe();
+    }
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      if (channel) {
+        void supabase.removeChannel(channel);
+      }
+    };
+  }, [liveOpen, fetchLiveAppointments, refreshLive]);
+
+  const filteredLiveAppointments = useMemo(() => {
+    const q = liveSearch.trim().toLowerCase();
+    if (!q) return liveAppointments;
+    return liveAppointments.filter(
+      (a) =>
+        a.barber_email.toLowerCase().includes(q) ||
+        a.barbershop_name.toLowerCase().includes(q) ||
+        a.client_name.toLowerCase().includes(q) ||
+        a.service_name.toLowerCase().includes(q)
+    );
+  }, [liveAppointments, liveSearch]);
 
   const fetchUsers = useCallback(async () => {
     const res = await fetch('/api/admin-subscriptions', {
@@ -178,7 +346,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <Shield className="h-5 w-5 text-amber-400 shrink-0" />
@@ -191,16 +359,190 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={loadUsers}
-          disabled={loading}
-          aria-label="Atualizar lista"
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-amber-400 transition cursor-pointer"
-        >
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (!liveOpen && liveAppointments.length === 0) {
+                setLiveLoading(true);
+              }
+              setLiveOpen((prev) => !prev);
+            }}
+            className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold border transition cursor-pointer ${
+              liveOpen
+                ? 'bg-emerald-500 text-zinc-950 border-emerald-400 shadow-lg shadow-emerald-500/20'
+                : 'bg-zinc-900 hover:bg-zinc-800 border-emerald-500/40 text-emerald-300'
+            }`}
+          >
+            <span className="relative flex h-2.5 w-2.5">
+              <span
+                className={`absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                  liveOpen ? 'animate-ping bg-zinc-950' : 'animate-ping bg-emerald-400'
+                }`}
+              />
+              <span
+                className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+                  liveOpen ? 'bg-zinc-950' : 'bg-emerald-400'
+                }`}
+              />
+            </span>
+            <Radio className="w-3.5 h-3.5" />
+            {liveOpen ? 'Ao Vivo Ativo' : 'Acompanhar ao Vivo'}
+          </button>
+
+          <button
+            type="button"
+            onClick={loadUsers}
+            disabled={loading}
+            aria-label="Atualizar lista"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-amber-400 transition cursor-pointer"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
       </div>
+
+      {/* FEED AO VIVO DE TODAS AS BARBEARIAS */}
+      {liveOpen && (
+        <section className="rounded-2xl bg-zinc-900 border border-emerald-500/35 p-4 space-y-3 shadow-xl">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
+                  Agendamentos ao Vivo ({filteredLiveAppointments.length})
+                  <span className="rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                    AO VIVO
+                  </span>
+                </h2>
+                <p className="text-[11px] text-zinc-400">
+                  Feed em tempo real de todos os agendamentos feitos nas barbearias do app
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 sm:w-56">
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={liveSearch}
+                  onChange={(e) => setLiveSearch(e.target.value)}
+                  placeholder="Filtrar barbeiro ou cliente..."
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setLiveOpen(false)}
+                aria-label="Fechar painel ao vivo"
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {liveError && (
+            <div className="rounded-xl bg-red-500/15 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+              {liveError}
+            </div>
+          )}
+
+          {liveLoading && liveAppointments.length === 0 ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-xs text-zinc-400">
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+              Conectando ao feed ao vivo...
+            </div>
+          ) : filteredLiveAppointments.length === 0 ? (
+            <div className="py-8 text-center text-xs text-zinc-500">
+              Nenhum agendamento encontrado ainda.
+            </div>
+          ) : (
+            <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
+              {filteredLiveAppointments.map((item) => {
+                const isJustArrived = newArrivalIds.includes(item.id);
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-xl border p-3 transition-colors ${
+                      isJustArrived
+                        ? 'bg-emerald-500/10 border-emerald-500/45'
+                        : 'bg-zinc-950/80 border-zinc-800/90'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isJustArrived && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500 text-zinc-950 px-2 py-0.5 text-[10px] font-extrabold">
+                              <Sparkles className="w-2.5 h-2.5" />
+                              NOVO AGORA
+                            </span>
+                          )}
+                          <span className="text-[11px] font-semibold text-zinc-400">
+                            {formatRelativeAgo(item.created_at, nowMs)}
+                          </span>
+                          <span className="text-zinc-600">•</span>
+                          <span className="text-[11px] font-semibold text-amber-300">
+                            {item.barbershop_name}
+                          </span>
+                        </div>
+
+                        <p className="text-xs sm:text-sm text-zinc-100 leading-snug">
+                          <strong className="text-emerald-300">
+                            &quot;{item.barber_email || item.barbershop_name}&quot;
+                          </strong>{' '}
+                          acabou de receber um agendamento dia{' '}
+                          <strong className="text-amber-300">
+                            {formatAppointmentDayBR(item.appointment_date)}
+                          </strong>{' '}
+                          às <strong className="text-amber-300">{item.start_time}</strong>
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-400">
+                          <span className="inline-flex items-center gap-1 text-zinc-300">
+                            <User className="w-3 h-3 text-zinc-500" />
+                            Cliente: {item.client_name}
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <CalendarDays className="w-3 h-3 text-zinc-500" />
+                            {item.service_name}
+                            {item.service_price !== null
+                              ? ` (${item.service_price.toLocaleString('pt-BR', {
+                                  style: 'currency',
+                                  currency: 'BRL',
+                                })})`
+                              : ''}
+                          </span>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`shrink-0 self-start sm:self-center rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                          item.status === 'completed'
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                            : item.status === 'canceled'
+                              ? 'bg-red-500/15 border-red-500/30 text-red-300'
+                              : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                        }`}
+                      >
+                        {item.status === 'completed'
+                          ? 'Concluído'
+                          : item.status === 'canceled'
+                            ? 'Cancelado'
+                            : 'Agendado'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Resumo */}
       <section className="grid grid-cols-2 sm:grid-cols-4 gap-2">

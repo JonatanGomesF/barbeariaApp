@@ -29,6 +29,60 @@ export default async function handler(
     }
 
     if (req.method === 'GET') {
+      const reqUrl = new URL(req.url || '/', 'http://localhost');
+      const isLiveFeed = reqUrl.searchParams.get('live') === '1';
+
+      if (isLiveFeed) {
+        const [aptsRes, profilesRes, servicesRes] = await Promise.all([
+          supabaseAdmin
+            .from('appointments')
+            .select(
+              'id, barber_id, service_id, client_name, client_phone, appointment_date, start_time, end_time, status, notes, created_at'
+            )
+            .order('created_at', { ascending: false })
+            .limit(50),
+          supabaseAdmin.from('profiles').select('id, email, barbershop_name, slug'),
+          supabaseAdmin.from('services').select('id, name, price'),
+        ]);
+
+        if (aptsRes.error) {
+          return sendJson(res, 500, { error: aptsRes.error.message });
+        }
+
+        const profMap = new Map<string, Record<string, unknown>>(
+          (profilesRes.data || []).map((p) => [String(p.id), p as Record<string, unknown>])
+        );
+        const srvMap = new Map<string, Record<string, unknown>>(
+          (servicesRes.data || []).map((s) => [String(s.id), s as Record<string, unknown>])
+        );
+
+        const appointments = (aptsRes.data || []).map((a) => {
+          const prof = profMap.get(String(a.barber_id));
+          const srv = a.service_id ? srvMap.get(String(a.service_id)) : undefined;
+          return {
+            id: String(a.id),
+            barber_id: String(a.barber_id),
+            barber_email: String(prof?.email || ''),
+            barbershop_name: String(prof?.barbershop_name || 'Barbearia'),
+            client_name: String(a.client_name),
+            client_phone: String(a.client_phone || ''),
+            service_name: srv?.name ? String(srv.name) : 'Serviço personalizado',
+            service_price: srv?.price !== undefined ? Number(srv.price) : null,
+            appointment_date: String(a.appointment_date),
+            start_time: String(a.start_time),
+            end_time: String(a.end_time),
+            status: String(a.status),
+            notes: String(a.notes || ''),
+            created_at: String(a.created_at),
+          };
+        });
+
+        return sendJson(res, 200, {
+          appointments,
+          serverTime: new Date().toISOString(),
+        });
+      }
+
       const [usersRes, subsRes, profilesRes] = await Promise.all([
         supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 200 }),
         supabaseAdmin.from('subscriptions').select('*'),
