@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { isMasterEmail } from '../services/subscriptionService';
 import type { Appointment, PlatformSettings, Profile, Service } from '../types/database';
 
 export interface AdminUserRecord {
@@ -97,6 +98,8 @@ interface AdminDashboardPayload {
 
 interface AdminViewProps {
   accessToken: string;
+  userEmail?: string | null;
+  initialRole?: 'master' | 'admin' | null;
 }
 
 function formatDateBR(iso: string | null | undefined): string {
@@ -128,8 +131,20 @@ function formatRelativeAgo(iso: string, nowMs: number): string {
   return `há ${days}d`;
 }
 
-export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
-  const [callerRole, setCallerRole] = useState<'master' | 'admin'>('admin');
+const MASTER_SUBTAB_STORAGE_KEY = 'barberpro_master_subtab';
+
+export const AdminView: React.FC<AdminViewProps> = ({
+  accessToken,
+  userEmail,
+  initialRole,
+}) => {
+  const guaranteedMaster = isMasterEmail(userEmail) || initialRole === 'master';
+  const [callerRole, setCallerRole] = useState<'master' | 'admin' | null>(() =>
+    guaranteedMaster ? 'master' : initialRole === 'admin' ? 'admin' : null
+  );
+  const [roleLoaded, setRoleLoaded] = useState<boolean>(() =>
+    Boolean(guaranteedMaster || initialRole === 'admin')
+  );
   const [callerProfile, setCallerProfile] = useState<Profile | null>(null);
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>({
     id: 'global',
@@ -165,8 +180,26 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
     return null;
   });
 
-  // Abas do Master ('barbers' | 'admins' | 'settings')
-  const [masterTab, setMasterTab] = useState<'barbers' | 'admins' | 'settings'>('barbers');
+  // Abas do Master ('barbers' | 'admins' | 'settings') — persistida em localStorage
+  const [masterTab, setMasterTabState] = useState<'barbers' | 'admins' | 'settings'>(() => {
+    try {
+      const saved = localStorage.getItem(MASTER_SUBTAB_STORAGE_KEY);
+      if (saved === 'barbers' || saved === 'admins' || saved === 'settings') {
+        return saved;
+      }
+    } catch {
+      // ignora
+    }
+    return 'barbers';
+  });
+  const setMasterTab = useCallback((tab: 'barbers' | 'admins' | 'settings') => {
+    setMasterTabState(tab);
+    try {
+      localStorage.setItem(MASTER_SUBTAB_STORAGE_KEY, tab);
+    } catch {
+      // ignora
+    }
+  }, []);
 
   // Filtros e formulários
   const [search, setSearch] = useState('');
@@ -255,21 +288,32 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
     };
   }, [accessToken]);
 
-  const applyPayload = useCallback((payload: AdminDashboardPayload) => {
-    setNowMs(Date.now());
-    setCallerRole(payload.callerRole);
-    setCallerProfile(payload.callerProfile);
-    setPlatformSettings(payload.platformSettings);
-    setMpOAuthUrl(payload.mpOAuthUrl);
-    setAdmins(payload.admins);
-    setUsers(payload.users);
-    setMetrics(payload.metrics);
-    setSplitFeeInput(String(payload.platformSettings.split_fee_amount));
-    setMasterPriceInput(String(payload.platformSettings.master_subscription_price));
-    if (payload.callerProfile?.barber_subscription_price !== undefined) {
-      setMyPriceInput(String(payload.callerProfile.barber_subscription_price));
-    }
-  }, []);
+  const applyPayload = useCallback(
+    (payload: AdminDashboardPayload) => {
+      setNowMs(Date.now());
+      const resolvedRole: 'master' | 'admin' =
+        guaranteedMaster ||
+        isMasterEmail(userEmail) ||
+        isMasterEmail(payload.callerProfile?.email) ||
+        payload.callerRole === 'master'
+          ? 'master'
+          : 'admin';
+      setCallerRole(resolvedRole);
+      setRoleLoaded(true);
+      setCallerProfile(payload.callerProfile);
+      setPlatformSettings(payload.platformSettings);
+      setMpOAuthUrl(payload.mpOAuthUrl);
+      setAdmins(payload.admins);
+      setUsers(payload.users);
+      setMetrics(payload.metrics);
+      setSplitFeeInput(String(payload.platformSettings.split_fee_amount));
+      setMasterPriceInput(String(payload.platformSettings.master_subscription_price));
+      if (payload.callerProfile?.barber_subscription_price !== undefined) {
+        setMyPriceInput(String(payload.callerProfile.barber_subscription_price));
+      }
+    },
+    [guaranteedMaster, userEmail]
+  );
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -283,6 +327,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
       );
     } finally {
       setLoading(false);
+      setRoleLoaded(true);
     }
   }, [fetchDashboard, applyPayload]);
 
@@ -300,7 +345,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
         }
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setRoleLoaded(true);
+        }
       });
     return () => {
       active = false;
@@ -685,9 +733,19 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
     );
   }, [liveAppointments, liveSearch]);
 
-  const isMaster = callerRole === 'master';
+  const isMaster =
+    guaranteedMaster || callerRole === 'master' || isMasterEmail(callerProfile?.email);
   const myReferralCode = callerProfile?.referral_code || (isMaster ? 'MASTER' : '');
   const minAllowedPrice = Math.max(25, platformSettings.split_fee_amount + 5);
+
+  if (!isMaster && (!roleLoaded || callerRole === null)) {
+    return (
+      <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-10 flex flex-col items-center justify-center gap-3 text-zinc-400">
+        <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+        <p className="text-xs">Carregando permissões do painel...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">

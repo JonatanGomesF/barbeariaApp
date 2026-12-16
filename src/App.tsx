@@ -60,6 +60,7 @@ import {
 import {
   type AccessEvaluation,
   fetchUserAccessStatus,
+  isMasterEmail,
 } from './services/subscriptionService';
 import type {
   Appointment,
@@ -143,6 +144,17 @@ function prefetchTab(tab: TabKey): void {
   }
 }
 
+const ACTIVE_TAB_STORAGE_KEY = 'barberpro_active_tab';
+const VALID_TABS: ReadonlySet<TabKey> = new Set([
+  'agenda',
+  'disponibilidade',
+  'servicos',
+  'clientes',
+  'relatorios',
+  'link-publico',
+  'admin',
+]);
+
 const DEFAULT_DEMO_ACCESS: AccessEvaluation = {
   hasAccess: true,
   isMaster: false,
@@ -205,9 +217,10 @@ function DashboardApp() {
 
   // Avaliação de assinatura seguindo exatamente a lógica de subscriptionService
   const [accessEval, setAccessEval] = useState<AccessEvaluation>(DEFAULT_DEMO_ACCESS);
+  const [roleLoading, setRoleLoading] = useState<boolean>(isSupabaseConfigured);
   const [isExpiringSoon, setIsExpiringSoon] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<TabKey>(() => {
+  const [activeTab, setActiveTabState] = useState<TabKey>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const ref = (params.get('ref') || '').trim().toUpperCase();
@@ -215,14 +228,28 @@ function DashboardApp() {
         localStorage.setItem('barberpro_referral_code', ref);
       }
       if (params.has('mp_oauth')) {
+        localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, 'admin');
         return 'admin';
+      }
+      const saved = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as TabKey | null;
+      if (saved && VALID_TABS.has(saved)) {
+        return saved;
       }
     } catch {
       // ignora em SSR/storage bloqueado
     }
     return 'agenda';
   });
+  const setActiveTab = useCallback((nextTab: TabKey) => {
+    setActiveTabState(nextTab);
+    try {
+      localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, nextTab);
+    } catch {
+      // ignora
+    }
+  }, []);
   const [loadingTenant, setLoadingTenant] = useState(false);
+  const loadedUserIdRef = useRef<string | null>(null);
   const [appError, setAppError] = useState<string | null>(null);
 
   // Notificações & Modais
@@ -265,36 +292,53 @@ function DashboardApp() {
     return () => globalThis.clearTimeout(timer);
   }, []);
 
-  const resetToDemoMode = useCallback(() => {
-    setProfile(DEMO_PROFILE);
-    setServices(DEMO_SERVICES);
-    setWorkingHours(DEMO_SCHEDULE_SETTINGS);
-    setClients(DEMO_CLIENTS);
-    setAppointments(buildDemoAppointments());
-    setAccessEval(DEFAULT_DEMO_ACCESS);
-    setIsExpiringSoon(false);
-    setLatestRealtimeAppointment(null);
-    setActiveTab('agenda');
-  }, []);
+  const resetToDemoMode = useCallback(
+    (clearPersistedTab = false) => {
+      loadedUserIdRef.current = null;
+      setProfile(DEMO_PROFILE);
+      setServices(DEMO_SERVICES);
+      setWorkingHours(DEMO_SCHEDULE_SETTINGS);
+      setClients(DEMO_CLIENTS);
+      setAppointments(buildDemoAppointments());
+      setAccessEval(DEFAULT_DEMO_ACCESS);
+      setRoleLoading(false);
+      setIsExpiringSoon(false);
+      setLatestRealtimeAppointment(null);
+      if (clearPersistedTab) {
+        setActiveTab('agenda');
+      } else {
+        setActiveTabState('agenda');
+      }
+    },
+    [setActiveTab]
+  );
 
   const refreshAccessEvaluation = useCallback(async (userId: string, email?: string | null) => {
-    const evalResult = await fetchUserAccessStatus(userId, email);
-    setAccessEval(evalResult);
-    const expIso = evalResult.subscription?.subscription_expires_at;
-    if (evalResult.status === 'active' && expIso) {
-      const remainingMs = Date.parse(expIso) - Date.now();
-      setIsExpiringSoon(
-        Number.isFinite(remainingMs) && remainingMs > 0 && remainingMs <= 5 * 86400_000
-      );
-    } else {
-      setIsExpiringSoon(false);
+    try {
+      const evalResult = await fetchUserAccessStatus(userId, email);
+      setAccessEval(evalResult);
+      const expIso = evalResult.subscription?.subscription_expires_at;
+      if (evalResult.status === 'active' && expIso) {
+        const remainingMs = Date.parse(expIso) - Date.now();
+        setIsExpiringSoon(
+          Number.isFinite(remainingMs) && remainingMs > 0 && remainingMs <= 5 * 86400_000
+        );
+      } else {
+        setIsExpiringSoon(false);
+      }
+      return evalResult;
+    } finally {
+      setRoleLoading(false);
     }
-    return evalResult;
   }, []);
 
   const loadAuthenticatedTenant = useCallback(
     async (activeSession: Session) => {
       const user = activeSession.user;
+      loadedUserIdRef.current = user.id;
+      if (!isMasterEmail(user.email)) {
+        setRoleLoading(true);
+      }
       const cached = readTenantCache(user.id);
       if (cached) {
         setProfile(cached.profile);
@@ -357,20 +401,29 @@ function DashboardApp() {
       setSession(data.session);
       setAuthReady(true);
       if (data.session) {
-        loadAuthenticatedTenant(data.session);
+        if (loadedUserIdRef.current !== data.session.user.id) {
+          void loadAuthenticatedTenant(data.session);
+        }
+      } else {
+        setRoleLoading(false);
       }
     });
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession);
       if (nextSession) {
         setAuthModalOpen(false);
         setAuthPromptMessage(null);
-        loadAuthenticatedTenant(nextSession);
+        // Evita recarregar e desmontar a aba atual em TOKEN_REFRESHED ou eventos repetidos da mesma conta
+        if (loadedUserIdRef.current !== nextSession.user.id) {
+          void loadAuthenticatedTenant(nextSession);
+        } else {
+          setRoleLoading(false);
+        }
       } else {
-        resetToDemoMode();
+        resetToDemoMode(event === 'SIGNED_OUT');
       }
     });
 
@@ -458,7 +511,7 @@ function DashboardApp() {
     }
     setSession(null);
     setVoluntaryPaywallOpen(false);
-    resetToDemoMode();
+    resetToDemoMode(true);
   };
 
   // ============================================================================
@@ -590,9 +643,23 @@ function DashboardApp() {
     setClients((prev) => prev.filter((c) => c.id !== clientId));
   };
 
-  const userIsAdmin = isAuthenticated && accessEval.isAdmin;
-  const userIsMaster = isAuthenticated && accessEval.isMaster;
-  const effectiveActiveTab: TabKey = activeTab === 'admin' && !userIsAdmin ? 'agenda' : activeTab;
+  const sessionEmail = session?.user.email?.trim().toLowerCase() || '';
+  const userIsMaster =
+    isAuthenticated &&
+    (isMasterEmail(sessionEmail) ||
+      accessEval.isMaster ||
+      accessEval.role === 'master' ||
+      profile.role === 'master');
+  const userIsAdmin =
+    isAuthenticated &&
+    (userIsMaster ||
+      accessEval.isAdmin ||
+      (accessEval.role === 'admin' && !accessEval.isSuspendedAdmin));
+  const effectiveActiveTab: TabKey =
+    activeTab === 'admin' &&
+    (!isAuthenticated || (!roleLoading && !userIsAdmin && !userIsMaster))
+      ? 'agenda'
+      : activeTab;
 
   if (!authReady || loadingTenant) {
     return (
@@ -603,8 +670,15 @@ function DashboardApp() {
     );
   }
 
-  // Paywall obrigatório quando autenticado, não-admin e sem acesso
-  if (isAuthenticated && session && !accessEval.hasAccess) {
+  // Paywall obrigatório quando autenticado, role carregada, não-admin/master e sem acesso
+  if (
+    isAuthenticated &&
+    session &&
+    !roleLoading &&
+    !userIsMaster &&
+    !userIsAdmin &&
+    !accessEval.hasAccess
+  ) {
     return (
       <Suspense fallback={<ViewSkeleton />}>
         <PaywallPixScreen
@@ -988,8 +1062,16 @@ function DashboardApp() {
               <RelatoriosView appointments={appointments} services={services} />
             )}
 
-            {effectiveActiveTab === 'admin' && userIsAdmin && session && (
-              <AdminView accessToken={session.access_token} />
+            {effectiveActiveTab === 'admin' && isAuthenticated && session && (
+              roleLoading && !userIsAdmin && !userIsMaster ? (
+                <ViewSkeleton />
+              ) : userIsAdmin || userIsMaster ? (
+                <AdminView
+                  accessToken={session.access_token}
+                  userEmail={session.user.email}
+                  initialRole={userIsMaster ? 'master' : 'admin'}
+                />
+              ) : null
             )}
           </Suspense>
         </main>
