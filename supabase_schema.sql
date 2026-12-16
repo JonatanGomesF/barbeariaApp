@@ -237,6 +237,48 @@ create trigger on_auth_user_created
   for each row execute function public.handle_new_barber_user();
 
 -- ============================================================================
+-- TRAVA ANTI-CONFLITO (IMPEDE AGENDAMENTO DUPLICADO NO MESMO DIA E HORÁRIO)
+-- ============================================================================
+create or replace function public.prevent_double_booking()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.status = 'canceled' then
+    return new;
+  end if;
+
+  -- Trava transacional por barbeiro + data para evitar race conditions
+  perform pg_advisory_xact_lock(
+    hashtext(new.barber_id::text || ':' || new.appointment_date::text)
+  );
+
+  if exists (
+    select 1
+    from public.appointments a
+    where a.barber_id = new.barber_id
+      and a.appointment_date = new.appointment_date
+      and a.status <> 'canceled'
+      and a.id <> new.id
+      and a.start_time < new.end_time
+      and a.end_time > new.start_time
+  ) then
+    raise exception 'HORARIO_INDISPONIVEL: Este horário já foi reservado por outro cliente.'
+      using errcode = '23P01';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_prevent_double_booking on public.appointments;
+create trigger trg_prevent_double_booking
+  before insert or update on public.appointments
+  for each row execute function public.prevent_double_booking();
+
+-- ============================================================================
 -- ROW LEVEL SECURITY (RLS)
 -- ============================================================================
 alter table public.profiles enable row level security;

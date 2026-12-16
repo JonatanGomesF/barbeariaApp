@@ -384,6 +384,13 @@ export async function createAppointment(
     notes?: string;
   }
 ): Promise<Appointment> {
+  await assertSlotIsAvailable(
+    barberId,
+    input.appointment_date,
+    input.start_time,
+    input.end_time
+  );
+
   const { data, error } = await supabase
     .from('appointments')
     .insert({
@@ -394,7 +401,12 @@ export async function createAppointment(
     .select('*, service:services(*)')
     .single();
 
-  if (error) throw new Error(error.message);
+  if (error) {
+    if (error.message.includes('HORARIO_INDISPONIVEL')) {
+      throw new Error('Este horário acabou de ser agendado. Escolha outro horário.');
+    }
+    throw new Error(error.message);
+  }
   return data as Appointment;
 }
 
@@ -493,13 +505,67 @@ export async function getPublicBarbershopBySlug(slug: string): Promise<PublicBar
   return null;
 }
 
-export function calculateAvailableSlots(
+export interface SlotStatus {
+  time: string;
+  available: boolean;
+  reason?: 'booked';
+}
+
+export async function getPublicAppointmentsByBarber(
+  barberId: string
+): Promise<Appointment[]> {
+  if (!isSupabaseConfigured) return [];
+  const { data, error } = await supabase
+    .from('appointments')
+    .select(
+      'id, barber_id, service_id, client_name, client_phone, appointment_date, start_time, end_time, status'
+    )
+    .eq('barber_id', barberId)
+    .neq('status', 'canceled');
+
+  if (error) return [];
+  return (data ?? []) as Appointment[];
+}
+
+async function assertSlotIsAvailable(
+  barberId: string,
+  appointmentDate: string,
+  startTime: string,
+  endTime: string
+): Promise<void> {
+  if (!isSupabaseConfigured) return;
+
+  const { data, error } = await supabase
+    .from('appointments')
+    .select('id, start_time, end_time')
+    .eq('barber_id', barberId)
+    .eq('appointment_date', appointmentDate)
+    .neq('status', 'canceled');
+
+  if (error) return;
+
+  const reqStart = timeToMinutes(startTime);
+  const reqEnd = timeToMinutes(endTime);
+  const conflict = (data ?? []).some((row) => {
+    const s = timeToMinutes(String(row.start_time));
+    const e = timeToMinutes(String(row.end_time));
+    return reqStart < e && reqEnd > s;
+  });
+
+  if (conflict) {
+    throw new Error(
+      'Este horário já foi reservado por outro cliente. Selecione outro horário disponível.'
+    );
+  }
+}
+
+export function calculateDaySlotStatuses(
   schedule: ScheduleSettings | undefined,
   existingAppointments: Appointment[],
   dateStr: string,
   serviceDurationMinutes: number,
   slotStepMinutes = 30
-): string[] {
+): SlotStatus[] {
   if (!schedule || !schedule.is_open) return [];
 
   const openMin = timeToMinutes(schedule.start_time);
@@ -522,7 +588,7 @@ export function calculateAvailableSlots(
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
 
   const step = Math.max(15, slotStepMinutes);
-  const slots: string[] = [];
+  const slots: SlotStatus[] = [];
 
   for (let start = openMin; start + serviceDurationMinutes <= closeMin; start += step) {
     const end = start + serviceDurationMinutes;
@@ -541,14 +607,32 @@ export function calculateAvailableSlots(
     }
 
     const overlapsBooking = dayBookings.some((b) => start < b.end && end > b.start);
-    if (overlapsBooking) {
-      continue;
-    }
-
-    slots.push(minutesToTime(start));
+    slots.push({
+      time: minutesToTime(start),
+      available: !overlapsBooking,
+      reason: overlapsBooking ? 'booked' : undefined,
+    });
   }
 
   return slots;
+}
+
+export function calculateAvailableSlots(
+  schedule: ScheduleSettings | undefined,
+  existingAppointments: Appointment[],
+  dateStr: string,
+  serviceDurationMinutes: number,
+  slotStepMinutes = 30
+): string[] {
+  return calculateDaySlotStatuses(
+    schedule,
+    existingAppointments,
+    dateStr,
+    serviceDurationMinutes,
+    slotStepMinutes
+  )
+    .filter((s) => s.available)
+    .map((s) => s.time);
 }
 
 export async function createPublicAppointment(
@@ -574,6 +658,13 @@ export async function createPublicAppointment(
     };
   }
 
+  await assertSlotIsAvailable(
+    barberId,
+    payload.appointment_date,
+    payload.start_time,
+    payload.end_time
+  );
+
   const { data, error } = await supabase
     .from('appointments')
     .insert({
@@ -590,7 +681,14 @@ export async function createPublicAppointment(
     .select()
     .single();
 
-  if (error) throw new Error(error.message);
+  if (error) {
+    if (error.message.includes('HORARIO_INDISPONIVEL')) {
+      throw new Error(
+        'Este horário acabou de ser reservado por outro cliente. Escolha outro horário disponível.'
+      );
+    }
+    throw new Error(error.message);
+  }
   if (data?.id) {
     await notifyBarberAboutPublicBooking(String(data.id));
   }

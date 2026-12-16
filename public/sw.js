@@ -1,10 +1,13 @@
-const CACHE_NAME = 'barberpro-pwa-v3';
+const CACHE_NAME = 'barberpro-pwa-v4';
 const APP_SHELL = [
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/apple-touch-icon.png',
   '/icons/icon.svg',
+  '/images/barber-chair-bg.jpg',
+  '/images/barber-haircut-bg.jpg',
+  '/images/barber-beard-bg.jpg',
 ];
 
 self.addEventListener('install', (event) => {

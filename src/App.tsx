@@ -632,8 +632,22 @@ function DashboardApp() {
   ];
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col relative">
+      {/* Fundo atmosférico de barbearia (cadeiras + iluminação quente) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
+      >
+        <img
+          src="/images/barber-chair-bg.jpg"
+          alt=""
+          className="h-full w-full object-cover opacity-20 scale-105"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-zinc-950/90 via-zinc-950/80 to-zinc-950/95" />
+      </div>
+
       {/* Banners Superiores */}
+      <div className="relative z-10">
       {!isAuthenticated ? (
         <DemoModeBanner
           onOpenAuth={() => {
@@ -653,10 +667,11 @@ function DashboardApp() {
           onRenewEarly={() => setVoluntaryPaywallOpen(true)}
         />
       ) : null}
+      </div>
 
-      <div className="flex-1 flex flex-col md:flex-row">
+      <div className="flex-1 flex flex-col md:flex-row relative z-10">
         {/* Sidebar Desktop */}
-        <aside className="hidden md:flex md:w-64 md:flex-col border-r border-zinc-800/80 bg-zinc-950/80 p-4 justify-between shrink-0">
+        <aside className="hidden md:flex md:w-64 md:flex-col border-r border-zinc-800/80 bg-zinc-950/75 backdrop-blur-xl p-4 justify-between shrink-0">
           <div className="space-y-6">
             <div className="flex items-center gap-2.5 px-2">
               <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">

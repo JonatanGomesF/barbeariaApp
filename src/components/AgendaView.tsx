@@ -918,6 +918,12 @@ export function AgendaView({
                 />
               </div>
 
+              {actionError && (
+                <div className="rounded-xl bg-red-500/15 border border-red-500/35 px-3 py-2 text-xs text-red-200">
+                  {actionError}
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={saving}
