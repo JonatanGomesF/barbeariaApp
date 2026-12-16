@@ -305,43 +305,50 @@ export function AgendaView({
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-zinc-100">Agenda da Barbearia</h1>
-          <p className="text-sm text-zinc-400">
-            Veja todos os clientes agendados e gerencie os atendimentos da{' '}
-            <strong className="text-zinc-200">{profile.barbershop_name}</strong>
-          </p>
-        </div>
+      {/* Header com visual da barbearia */}
+      <div className="relative rounded-3xl overflow-hidden border border-white/10 bg-zinc-900/70 backdrop-blur-xl shadow-xl">
+        <img
+          src="/images/barber-haircut-bg.jpg"
+          alt="Barbearia"
+          className="absolute inset-0 h-full w-full object-cover opacity-45"
+        />
+        <div className="relative p-5 sm:p-6 bg-gradient-to-r from-zinc-950/85 via-zinc-950/65 to-zinc-950/45 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-bold text-zinc-100">Agenda da Barbearia</h1>
+            <p className="text-sm text-zinc-300">
+              Veja todos os clientes agendados e gerencie os atendimentos da{' '}
+              <strong className="text-amber-300">{profile.barbershop_name}</strong>
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onPreviewPublicLink}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer"
-          >
-            <Link2 className="w-3.5 h-3.5 text-amber-400" />
-            Prévia Link Público
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onPreviewPublicLink}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-950/80 hover:bg-zinc-900 border border-white/15 text-zinc-100 px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer backdrop-blur-md"
+            >
+              <Link2 className="w-3.5 h-3.5 text-amber-400" />
+              Prévia Link Público
+            </button>
 
-          <button
-            type="button"
-            onClick={handleCopyPublicLink}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer"
-          >
-            <Copy className="w-3.5 h-3.5 text-emerald-400" />
-            {copiedLink ? 'Link Copiado!' : 'Copiar Meu Link Público'}
-          </button>
+            <button
+              type="button"
+              onClick={handleCopyPublicLink}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-950/80 hover:bg-zinc-900 border border-white/15 text-zinc-100 px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer backdrop-blur-md"
+            >
+              <Copy className="w-3.5 h-3.5 text-emerald-400" />
+              {copiedLink ? 'Link Copiado!' : 'Copiar Meu Link Público'}
+            </button>
 
-          <button
-            type="button"
-            onClick={handleOpenNewModal}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-4 py-2 text-xs transition-colors cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Novo Agendamento
-          </button>
+            <button
+              type="button"
+              onClick={handleOpenNewModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-4 py-2 text-xs transition-colors cursor-pointer shadow-lg shadow-amber-500/20"
+            >
+              <Plus className="w-4 h-4" />
+              Novo Agendamento
+            </button>
+          </div>
         </div>
       </div>
 
@@ -536,19 +543,19 @@ export function AgendaView({
 
       {/* KPIs do dia selecionado */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4">
+        <div className="rounded-2xl bg-zinc-900/65 backdrop-blur-md border border-white/10 p-4">
           <p className="text-xs text-zinc-400">Agendamentos do dia</p>
           <p className="text-2xl font-bold text-zinc-100 mt-1">{dayMetrics.total}</p>
         </div>
-        <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4">
+        <div className="rounded-2xl bg-zinc-900/65 backdrop-blur-md border border-white/10 p-4">
           <p className="text-xs text-zinc-400">Aguardando no dia</p>
           <p className="text-2xl font-bold text-amber-400 mt-1">{dayMetrics.scheduled}</p>
         </div>
-        <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4">
+        <div className="rounded-2xl bg-zinc-900/65 backdrop-blur-md border border-white/10 p-4">
           <p className="text-xs text-zinc-400">Concluídos no dia</p>
           <p className="text-2xl font-bold text-emerald-400 mt-1">{dayMetrics.completed}</p>
         </div>
-        <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4">
+        <div className="rounded-2xl bg-zinc-900/65 backdrop-blur-md border border-white/10 p-4">
           <p className="text-xs text-zinc-400">Receita do dia</p>
           <p className="text-2xl font-bold text-zinc-100 mt-1">
             {dayMetrics.revenue.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
@@ -557,7 +564,7 @@ export function AgendaView({
       </div>
 
       {/* Seletor de semana + data */}
-      <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 sm:p-4 space-y-3">
+      <div className="rounded-2xl bg-zinc-900/65 backdrop-blur-md border border-white/10 p-3 sm:p-4 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-medium text-zinc-300">
             <Calendar className="w-4 h-4 text-amber-400" />
@@ -635,7 +642,7 @@ export function AgendaView({
       </div>
 
       {/* Grade de horários / Lista do dia */}
-      <div className="rounded-2xl bg-zinc-900 border border-zinc-800 overflow-hidden">
+      <div className="rounded-2xl bg-zinc-900/65 backdrop-blur-md border border-white/10 overflow-hidden">
         <div className="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Clock className="w-4 h-4 text-amber-400" />

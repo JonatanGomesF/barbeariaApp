@@ -641,9 +641,9 @@ function DashboardApp() {
         <img
           src="/images/barber-chair-bg.jpg"
           alt=""
-          className="h-full w-full object-cover opacity-20 scale-105"
+          className="h-full w-full object-cover opacity-50 scale-105"
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-zinc-950/90 via-zinc-950/80 to-zinc-950/95" />
+        <div className="absolute inset-0 bg-gradient-to-b from-zinc-950/60 via-zinc-950/40 to-zinc-950/75" />
       </div>
 
       {/* Banners Superiores */}
@@ -671,7 +671,7 @@ function DashboardApp() {
 
       <div className="flex-1 flex flex-col md:flex-row relative z-10">
         {/* Sidebar Desktop */}
-        <aside className="hidden md:flex md:w-64 md:flex-col border-r border-zinc-800/80 bg-zinc-950/75 backdrop-blur-xl p-4 justify-between shrink-0">
+        <aside className="hidden md:flex md:w-64 md:flex-col border-r border-zinc-800/80 bg-zinc-950/60 backdrop-blur-xl p-4 justify-between shrink-0">
           <div className="space-y-6">
             <div className="flex items-center gap-2.5 px-2">
               <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">
@@ -808,7 +808,7 @@ function DashboardApp() {
         </aside>
 
         {/* Header Mobile */}
-        <header className="md:hidden flex items-center justify-between px-4 py-3 border-b border-zinc-800 bg-zinc-950/90 sticky top-0 z-30 backdrop-blur-md">
+        <header className="md:hidden flex items-center justify-between px-4 py-3 border-b border-zinc-800 bg-zinc-950/65 sticky top-0 z-30 backdrop-blur-xl">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
               <Scissors className="w-4 h-4 text-amber-400" />

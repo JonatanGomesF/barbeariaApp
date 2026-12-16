@@ -313,9 +313,9 @@ export function LinkPublicoBooking({ slug, onBackToDashboard }: LinkPublicoBooki
         <img
           src="/images/barber-chair-bg.jpg"
           alt=""
-          className="h-full w-full object-cover opacity-25 scale-105"
+          className="h-full w-full object-cover opacity-45 scale-105"
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-zinc-950/85 via-zinc-950/80 to-zinc-950/95" />
+        <div className="absolute inset-0 bg-gradient-to-b from-zinc-950/65 via-zinc-950/45 to-zinc-950/80" />
       </div>
 
       <div className="max-w-2xl mx-auto space-y-6 relative z-10">
@@ -331,13 +331,13 @@ export function LinkPublicoBooking({ slug, onBackToDashboard }: LinkPublicoBooki
         )}
 
         {/* Header Hero com Imagem de Corte */}
-        <div className="relative rounded-3xl bg-zinc-900/80 backdrop-blur-xl border border-zinc-800 overflow-hidden shadow-2xl">
+        <div className="relative rounded-3xl bg-zinc-900/75 backdrop-blur-xl border border-white/15 overflow-hidden shadow-2xl">
           <img
             src="/images/barber-haircut-bg.jpg"
             alt="Barbeiro realizando corte"
-            className="absolute inset-0 h-full w-full object-cover opacity-35"
+            className="absolute inset-0 h-full w-full object-cover opacity-55"
           />
-          <div className="relative p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-r from-zinc-950/90 via-zinc-950/75 to-amber-500/15">
+          <div className="relative p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-r from-zinc-950/80 via-zinc-950/55 to-amber-500/15">
             <div className="flex items-center gap-3.5">
               <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center shrink-0 backdrop-blur-md">
                 <Scissors className="w-6 h-6 text-amber-400" />
