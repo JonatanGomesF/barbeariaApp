@@ -357,8 +357,20 @@ create policy "clients_barber_manage"
   using (auth.uid() = barber_id)
   with check (auth.uid() = barber_id);
 
--- APPOINTMENTS
-drop policy if exists "appointments_barber_or_public_read" on public.appointments;
+-- APPOINTMENTS (remove quaisquer políticas antigas antes de recriar)
+do $$
+declare
+  pol record;
+begin
+  for pol in
+    select policyname
+    from pg_policies
+    where schemaname = 'public' and tablename = 'appointments'
+  loop
+    execute format('drop policy if exists %I on public.appointments', pol.policyname);
+  end loop;
+end $$;
+
 create policy "appointments_barber_or_public_read"
   on public.appointments for select
   using (
@@ -366,7 +378,6 @@ create policy "appointments_barber_or_public_read"
     or status <> 'canceled'
   );
 
-drop policy if exists "appointments_public_or_barber_insert" on public.appointments;
 create policy "appointments_public_or_barber_insert"
   on public.appointments for insert
   with check (
@@ -374,13 +385,11 @@ create policy "appointments_public_or_barber_insert"
     or status = 'scheduled'
   );
 
-drop policy if exists "appointments_barber_update" on public.appointments;
 create policy "appointments_barber_update"
   on public.appointments for update
   using (auth.uid() = barber_id)
   with check (auth.uid() = barber_id);
 
-drop policy if exists "appointments_barber_delete" on public.appointments;
 create policy "appointments_barber_delete"
   on public.appointments for delete
   using (auth.uid() = barber_id);

@@ -457,10 +457,17 @@ function DashboardApp() {
     setAppError(null);
     try {
       const created = await createAppointment(profile.id, payload);
+      const enrichedCreated: Appointment = {
+        ...created,
+        service:
+          created.service ||
+          servicesRef.current.find((s) => s.id === created.service_id) ||
+          null,
+      };
       setAppointments((prev) =>
-        prev.some((a) => a.id === created.id) ? prev : [...prev, created]
+        prev.some((a) => a.id === enrichedCreated.id) ? prev : [...prev, enrichedCreated]
       );
-      setLatestRealtimeAppointment(created);
+      setLatestRealtimeAppointment(enrichedCreated);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao criar agendamento.';
       setAppError(msg);

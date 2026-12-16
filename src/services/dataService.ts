@@ -398,7 +398,7 @@ export async function createAppointment(
       ...input,
       status: 'scheduled',
     })
-    .select('*, service:services(*)')
+    .select('*')
     .single();
 
   if (error) {
