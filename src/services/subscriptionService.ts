@@ -1,23 +1,35 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import type { SubscriptionStatus, UserSubscription } from '../types/database';
+import type { Profile, SubscriptionStatus, UserRole, UserSubscription } from '../types/database';
 
-export const ADMIN_EMAIL =
+export const MASTER_EMAIL =
   (import.meta.env.VITE_ADMIN_EMAIL as string | undefined)?.trim().toLowerCase() ||
   'jonatan.jc1919@gmail.com';
 
+export const ADMIN_EMAIL = MASTER_EMAIL;
+
 export const ACCESS_PRICE_BRL =
-  Number(import.meta.env.VITE_PLAN_PRICE_BRL) || 40;
+  Number(import.meta.env.VITE_PLAN_PRICE_BRL) || 49.9;
 
 export interface AccessEvaluation {
   hasAccess: boolean;
+  isMaster: boolean;
   isAdmin: boolean;
+  isSuspendedAdmin: boolean;
+  role: UserRole;
   status: SubscriptionStatus;
   trialRemainingLabel: string | null;
   subscription: UserSubscription | null;
+  expectedPriceBrl: number;
+  collectorName: string;
+  adminMpConnected: boolean;
+}
+
+export function isMasterEmail(email: string | null | undefined): boolean {
+  return (email || '').trim().toLowerCase() === MASTER_EMAIL;
 }
 
 export function isAdminEmail(email: string | null | undefined): boolean {
-  return (email || '').trim().toLowerCase() === ADMIN_EMAIL;
+  return isMasterEmail(email);
 }
 
 function formatRemainingDuration(ms: number): string {
@@ -33,49 +45,125 @@ function formatRemainingDuration(ms: number): string {
 
 export async function fetchUserAccessStatus(
   userId: string,
-  email: string | null | undefined
+  email: string | null | undefined,
+  loadedProfile?: Profile | null
 ): Promise<AccessEvaluation> {
-  if (isAdminEmail(email)) {
+  if (isMasterEmail(email) || loadedProfile?.role === 'master') {
     return {
       hasAccess: true,
+      isMaster: true,
       isAdmin: true,
+      isSuspendedAdmin: false,
+      role: 'master',
       status: 'active',
       trialRemainingLabel: null,
       subscription: null,
+      expectedPriceBrl: ACCESS_PRICE_BRL,
+      collectorName: 'Master',
+      adminMpConnected: true,
     };
   }
 
   if (!isSupabaseConfigured || !supabase) {
     return {
       hasAccess: true,
+      isMaster: false,
       isAdmin: false,
+      isSuspendedAdmin: false,
+      role: 'barber',
       status: 'trial',
       trialRemainingLabel: '3d 0h',
       subscription: null,
+      expectedPriceBrl: ACCESS_PRICE_BRL,
+      collectorName: 'BarberPro',
+      adminMpConnected: true,
     };
   }
 
-  const { data, error } = await supabase
-    .from('subscriptions')
-    .select('*')
-    .eq('user_id', userId)
-    .maybeSingle();
+  const [subRes, profRes, settingsRes] = await Promise.all([
+    supabase.from('subscriptions').select('*').eq('user_id', userId).maybeSingle(),
+    loadedProfile
+      ? Promise.resolve({ data: loadedProfile, error: null })
+      : supabase
+          .from('profiles')
+          .select(
+            'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, barber_subscription_price, default_slot_minutes, created_at'
+          )
+          .eq('id', userId)
+          .maybeSingle(),
+    supabase
+      .from('platform_settings')
+      .select('split_fee_amount, master_subscription_price')
+      .eq('id', 'global')
+      .maybeSingle(),
+  ]);
 
-  if (error) {
-    throw new Error(`Erro ao verificar assinatura: ${error.message}`);
+  if (subRes.error) {
+    throw new Error(`Erro ao verificar assinatura: ${subRes.error.message}`);
   }
 
-  if (!data) {
+  const prof = (profRes.data || loadedProfile || null) as Profile | null;
+  const masterPrice =
+    settingsRes.data?.master_subscription_price !== undefined
+      ? Number(settingsRes.data.master_subscription_price)
+      : ACCESS_PRICE_BRL;
+
+  // Se o usuário for um Parceiro Admin
+  if (prof?.role === 'admin') {
+    const suspended = Boolean(prof.is_suspended);
+    return {
+      hasAccess: true,
+      isMaster: false,
+      isAdmin: !suspended,
+      isSuspendedAdmin: suspended,
+      role: 'admin',
+      status: 'active',
+      trialRemainingLabel: null,
+      subscription: (subRes.data as UserSubscription | null) || null,
+      expectedPriceBrl: Number(prof.barber_subscription_price || masterPrice),
+      collectorName: prof.barbershop_name || 'Parceiro Admin',
+      adminMpConnected: Boolean(prof.mp_connected),
+    };
+  }
+
+  // Resolve preço e recebedor para o barbeiro (Admin pai ou venda direta do Master)
+  let expectedPriceBrl = masterPrice;
+  let collectorName = 'BarberPro Oficial';
+  let adminMpConnected = true;
+
+  if (prof?.parent_admin_id) {
+    const { data: parentProf } = await supabase
+      .from('profiles')
+      .select('id, role, barbershop_name, mp_connected, barber_subscription_price')
+      .eq('id', prof.parent_admin_id)
+      .maybeSingle();
+
+    if (parentProf && parentProf.role === 'admin') {
+      expectedPriceBrl = Number(
+        parentProf.barber_subscription_price || masterPrice
+      );
+      collectorName = String(parentProf.barbershop_name || 'Consultor Parceiro');
+      adminMpConnected = Boolean(parentProf.mp_connected);
+    }
+  }
+
+  if (!subRes.data) {
     return {
       hasAccess: false,
+      isMaster: false,
       isAdmin: false,
+      isSuspendedAdmin: false,
+      role: 'barber',
       status: 'expired',
       trialRemainingLabel: null,
       subscription: null,
+      expectedPriceBrl,
+      collectorName,
+      adminMpConnected,
     };
   }
 
-  const sub = data as UserSubscription;
+  const sub = subRes.data as UserSubscription;
 
   if (sub.status === 'active') {
     const expiresIso =
@@ -89,27 +177,45 @@ export async function fetchUserAccessStatus(
       if (!Number.isFinite(diff) || diff <= 0) {
         return {
           hasAccess: false,
+          isMaster: false,
           isAdmin: false,
+          isSuspendedAdmin: false,
+          role: 'barber',
           status: 'expired',
           trialRemainingLabel: null,
           subscription: sub,
+          expectedPriceBrl,
+          collectorName,
+          adminMpConnected,
         };
       }
       return {
         hasAccess: true,
+        isMaster: false,
         isAdmin: false,
+        isSuspendedAdmin: false,
+        role: 'barber',
         status: 'active',
         trialRemainingLabel: formatRemainingDuration(diff),
         subscription: { ...sub, subscription_expires_at: expiresIso },
+        expectedPriceBrl,
+        collectorName,
+        adminMpConnected,
       };
     }
 
     return {
       hasAccess: true,
+      isMaster: false,
       isAdmin: false,
+      isSuspendedAdmin: false,
+      role: 'barber',
       status: 'active',
       trialRemainingLabel: null,
       subscription: sub,
+      expectedPriceBrl,
+      collectorName,
+      adminMpConnected,
     };
   }
 
@@ -119,30 +225,45 @@ export async function fetchUserAccessStatus(
     if (Number.isFinite(diff) && diff > 0) {
       return {
         hasAccess: true,
+        isMaster: false,
         isAdmin: false,
+        isSuspendedAdmin: false,
+        role: 'barber',
         status: 'trial',
         trialRemainingLabel: formatRemainingDuration(diff),
         subscription: sub,
+        expectedPriceBrl,
+        collectorName,
+        adminMpConnected,
       };
     }
   }
 
   return {
     hasAccess: false,
+    isMaster: false,
     isAdmin: false,
+    isSuspendedAdmin: false,
+    role: 'barber',
     status: 'expired',
     trialRemainingLabel: null,
     subscription: sub,
+    expectedPriceBrl,
+    collectorName,
+    adminMpConnected,
   };
 }
 
 export interface CreatePixResponse {
   alreadyActive?: boolean;
+  adminNotConnected?: boolean;
   paymentId?: string;
   qrCode?: string;
   qrCodeBase64?: string;
   ticketUrl?: string;
   amount?: number;
+  isSplitPayment?: boolean;
+  collectorName?: string;
   error?: string;
 }
 

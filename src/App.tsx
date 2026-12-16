@@ -145,10 +145,16 @@ function prefetchTab(tab: TabKey): void {
 
 const DEFAULT_DEMO_ACCESS: AccessEvaluation = {
   hasAccess: true,
+  isMaster: false,
   isAdmin: false,
+  isSuspendedAdmin: false,
+  role: 'barber',
   status: 'trial',
   trialRemainingLabel: '3d 0h',
   subscription: null,
+  expectedPriceBrl: 49.9,
+  collectorName: 'BarberPro',
+  adminMpConnected: true,
 };
 
 function ViewSkeleton() {
@@ -201,7 +207,21 @@ function DashboardApp() {
   const [accessEval, setAccessEval] = useState<AccessEvaluation>(DEFAULT_DEMO_ACCESS);
   const [isExpiringSoon, setIsExpiringSoon] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<TabKey>('agenda');
+  const [activeTab, setActiveTab] = useState<TabKey>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const ref = (params.get('ref') || '').trim().toUpperCase();
+      if (ref) {
+        localStorage.setItem('barberpro_referral_code', ref);
+      }
+      if (params.has('mp_oauth')) {
+        return 'admin';
+      }
+    } catch {
+      // ignora em SSR/storage bloqueado
+    }
+    return 'agenda';
+  });
   const [loadingTenant, setLoadingTenant] = useState(false);
   const [appError, setAppError] = useState<string | null>(null);
 
@@ -571,6 +591,8 @@ function DashboardApp() {
   };
 
   const userIsAdmin = isAuthenticated && accessEval.isAdmin;
+  const userIsMaster = isAuthenticated && accessEval.isMaster;
+  const effectiveActiveTab: TabKey = activeTab === 'admin' && !userIsAdmin ? 'agenda' : activeTab;
 
   if (!authReady || loadingTenant) {
     return (
@@ -589,6 +611,9 @@ function DashboardApp() {
           accessToken={session.access_token}
           userEmail={session.user.email || ''}
           subscription={accessEval.subscription}
+          expectedPriceBrl={accessEval.expectedPriceBrl}
+          collectorName={accessEval.collectorName}
+          adminMpConnected={accessEval.adminMpConnected}
           onPaymentConfirmed={() => {
             void refreshAccessEvaluation(session.user.id, session.user.email);
           }}
@@ -606,6 +631,9 @@ function DashboardApp() {
           accessToken={session.access_token}
           userEmail={session.user.email || ''}
           subscription={accessEval.subscription}
+          expectedPriceBrl={accessEval.expectedPriceBrl}
+          collectorName={accessEval.collectorName}
+          adminMpConnected={accessEval.adminMpConnected}
           canReturnToTrial={accessEval.hasAccess}
           onReturnToTrial={() => setVoluntaryPaywallOpen(false)}
           onPaymentConfirmed={() => {
@@ -619,7 +647,7 @@ function DashboardApp() {
   }
 
   // Prévia interativa do Link Público
-  if (activeTab === 'link-publico') {
+  if (effectiveActiveTab === 'link-publico') {
     return (
       <Suspense fallback={<ViewSkeleton />}>
         <LinkPublicoBooking
@@ -697,7 +725,7 @@ function DashboardApp() {
             <nav className="space-y-1">
               {navItems.map((item) => {
                 const Icon = item.icon;
-                const active = activeTab === item.id;
+                const active = effectiveActiveTab === item.id;
                 return (
                   <button
                     key={item.id}
@@ -740,13 +768,13 @@ function DashboardApp() {
                   onFocus={() => prefetchTab('admin')}
                   onClick={() => setActiveTab('admin')}
                   className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'admin'
+                    effectiveActiveTab === 'admin'
                       ? 'bg-purple-500 text-white'
                       : 'text-purple-300 hover:bg-purple-500/10'
                   }`}
                 >
                   <ShieldAlert className="w-4 h-4" />
-                  Super Admin
+                  {userIsMaster ? 'Painel Master' : 'Painel Admin'}
                 </button>
               )}
             </nav>
@@ -846,12 +874,12 @@ function DashboardApp() {
                 type="button"
                 onClick={() => setActiveTab('admin')}
                 className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer ${
-                  activeTab === 'admin'
+                  effectiveActiveTab === 'admin'
                     ? 'bg-purple-500 text-white'
                     : 'bg-purple-500/15 text-purple-300'
                 }`}
               >
-                Admin
+                {userIsMaster ? 'Master' : 'Admin'}
               </button>
             )}
             {isAuthenticated ? (
@@ -876,6 +904,16 @@ function DashboardApp() {
 
         {/* Conteúdo Principal */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 md:pb-8 max-w-6xl w-full mx-auto">
+          {isAuthenticated && accessEval.isSuspendedAdmin && (
+            <div className="mb-4 rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 text-xs text-amber-200 flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                Seu acesso de <strong>Parceiro / Admin</strong> está temporariamente suspenso pelo
+                Master. Os barbeiros ativos da sua carteira continuam funcionando normalmente.
+              </span>
+            </div>
+          )}
+
           {appError && (
             <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-xs text-red-300">
               {appError}
@@ -899,7 +937,7 @@ function DashboardApp() {
           />
 
           <Suspense fallback={<ViewSkeleton />}>
-            {activeTab === 'agenda' && (
+            {effectiveActiveTab === 'agenda' && (
               <AgendaView
                 profile={profile}
                 appointments={appointments}
@@ -915,7 +953,7 @@ function DashboardApp() {
               />
             )}
 
-            {activeTab === 'disponibilidade' && (
+            {effectiveActiveTab === 'disponibilidade' && (
               <DisponibilidadeView
                 key={`${profile.id}-${profile.default_slot_minutes}-${workingHours.length}`}
                 profile={profile}
@@ -925,7 +963,7 @@ function DashboardApp() {
               />
             )}
 
-            {activeTab === 'servicos' && (
+            {effectiveActiveTab === 'servicos' && (
               <ServicosView
                 services={services}
                 requireAuthAction={requireAuthAction}
@@ -935,7 +973,7 @@ function DashboardApp() {
               />
             )}
 
-            {activeTab === 'clientes' && (
+            {effectiveActiveTab === 'clientes' && (
               <ClientesView
                 clients={clients}
                 appointments={appointments}
@@ -946,11 +984,11 @@ function DashboardApp() {
               />
             )}
 
-            {activeTab === 'relatorios' && (
+            {effectiveActiveTab === 'relatorios' && (
               <RelatoriosView appointments={appointments} services={services} />
             )}
 
-            {activeTab === 'admin' && userIsAdmin && session && (
+            {effectiveActiveTab === 'admin' && userIsAdmin && session && (
               <AdminView accessToken={session.access_token} />
             )}
           </Suspense>
@@ -961,7 +999,7 @@ function DashboardApp() {
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-zinc-950/95 border-t border-zinc-800 backdrop-blur-md grid grid-cols-5">
         {navItems.map((item) => {
           const Icon = item.icon;
-          const active = activeTab === item.id;
+          const active = effectiveActiveTab === item.id;
           return (
             <button
               key={item.id}

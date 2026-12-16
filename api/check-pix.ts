@@ -1,11 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  ACCESS_PRICE_BRL,
-  ADMIN_EMAIL,
   computeNext30DaysISO,
   createSupabaseAdmin,
   fetchMercadoPagoPayment,
   getServerConfig,
+  getValidAdminMpToken,
+  isMasterEmail,
   isSubscriptionStillActive,
   readJsonBody,
   sendJson,
@@ -21,15 +21,9 @@ export default async function handler(
   }
 
   try {
-    const { mpAccessToken } = getServerConfig();
-    if (!mpAccessToken || mpAccessToken.includes('seu-access-token')) {
-      return sendJson(res, 500, {
-        error:
-          'MERCADOPAGO_ACCESS_TOKEN não configurado nas Environment Variables do servidor.',
-      });
-    }
-
+    const { mpMasterAccessToken } = getServerConfig();
     const supabaseAdmin = createSupabaseAdmin();
+
     let user;
     try {
       user = await verifySupabaseCaller(req, supabaseAdmin);
@@ -37,7 +31,7 @@ export default async function handler(
       return sendJson(res, 401, { error: 'Sessão inválida ou expirada.' });
     }
 
-    if ((user.email || '').toLowerCase() === ADMIN_EMAIL) {
+    if (isMasterEmail(user.email)) {
       return sendJson(res, 200, { paid: true, status: 'active' });
     }
 
@@ -65,7 +59,6 @@ export default async function handler(
       });
     }
 
-    // Do not reuse an old payment ID from a previously active (now expired) 30-day cycle
     if (
       subRow?.status === 'active' &&
       String(requestedPaymentId) === String(subRow.mp_payment_id)
@@ -77,9 +70,27 @@ export default async function handler(
       });
     }
 
+    // Usa o mesmo token (Admin OAuth ou Master) que originou esta transação
+    let mpTokenToUse = mpMasterAccessToken;
+    if (subRow?.collector_admin_id) {
+      const adminToken = await getValidAdminMpToken(
+        supabaseAdmin,
+        String(subRow.collector_admin_id)
+      );
+      if (adminToken) {
+        mpTokenToUse = adminToken;
+      }
+    }
+
+    if (!mpTokenToUse || mpTokenToUse.includes('seu-access-token')) {
+      return sendJson(res, 500, {
+        error: 'Token do Mercado Pago indisponível para verificar o pagamento.',
+      });
+    }
+
     const mpPayment = await fetchMercadoPagoPayment(
       String(requestedPaymentId),
-      mpAccessToken
+      mpTokenToUse
     );
 
     if (
@@ -89,10 +100,7 @@ export default async function handler(
       return sendJson(res, 403, { error: 'Pagamento não pertence a este usuário.' });
     }
 
-    if (
-      mpPayment.status === 'approved' &&
-      Number(mpPayment.transaction_amount) >= ACCESS_PRICE_BRL
-    ) {
+    if (mpPayment.status === 'approved' && Number(mpPayment.transaction_amount) > 0) {
       await supabaseAdmin
         .from('subscriptions')
         .upsert(

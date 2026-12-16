@@ -1,13 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  ACCESS_PRICE_BRL,
-  ADMIN_EMAIL,
   type MercadoPagoPaymentResponse,
   computeNext30DaysISO,
   createSupabaseAdmin,
   fetchMercadoPagoPayment,
+  getPlatformSettings,
   getRequestOrigin,
   getServerConfig,
+  getValidAdminMpToken,
+  isMasterEmail,
   isSubscriptionStillActive,
   sendJson,
   verifySupabaseCaller,
@@ -22,15 +23,9 @@ export default async function handler(
   }
 
   try {
-    const { mpAccessToken } = getServerConfig();
-    if (!mpAccessToken || mpAccessToken.includes('seu-access-token')) {
-      return sendJson(res, 500, {
-        error:
-          'MERCADOPAGO_ACCESS_TOKEN não configurado nas Environment Variables do servidor.',
-      });
-    }
-
+    const { mpMasterAccessToken } = getServerConfig();
     const supabaseAdmin = createSupabaseAdmin();
+
     let user;
     try {
       user = await verifySupabaseCaller(req, supabaseAdmin);
@@ -38,40 +33,100 @@ export default async function handler(
       return sendJson(res, 401, { error: 'Sessão inválida ou expirada.' });
     }
 
-    const email = (user.email || '').toLowerCase();
-    if (email === ADMIN_EMAIL) {
+    if (isMasterEmail(user.email)) {
       return sendJson(res, 200, { alreadyActive: true });
     }
 
-    const { data: subRow } = await supabaseAdmin
-      .from('subscriptions')
-      .select('*')
-      .eq('user_id', user.id)
-      .maybeSingle();
+    const [{ data: barberProfile }, { data: subRow }, platformSettings] =
+      await Promise.all([
+        supabaseAdmin
+          .from('profiles')
+          .select('id, role, parent_admin_id')
+          .eq('id', user.id)
+          .maybeSingle(),
+        supabaseAdmin
+          .from('subscriptions')
+          .select('*')
+          .eq('user_id', user.id)
+          .maybeSingle(),
+        getPlatformSettings(supabaseAdmin),
+      ]);
+
+    if (barberProfile?.role === 'master') {
+      return sendJson(res, 200, { alreadyActive: true });
+    }
 
     if (isSubscriptionStillActive(subRow)) {
       return sendJson(res, 200, { alreadyActive: true });
     }
 
-    // Reuse existing pending Pix created recently (< 20 minutes) only if not from an old expired active cycle
-    if (subRow?.mp_payment_id && subRow.status !== 'active') {
+    // Determina o recebedor: Admin parceiro (com Split) ou Venda Direta do Master
+    let collectorAdminId: string | null = null;
+    let collectorName = 'Plataforma BarberPro';
+    let transactionAmount = platformSettings.master_subscription_price;
+    let splitFeeAmount = 0;
+    let isSplitPayment = false;
+    let mpTokenToUse = mpMasterAccessToken;
+
+    if (barberProfile?.parent_admin_id) {
+      const { data: parentProfile } = await supabaseAdmin
+        .from('profiles')
+        .select('id, role, barbershop_name, barber_subscription_price, mp_connected')
+        .eq('id', barberProfile.parent_admin_id)
+        .maybeSingle();
+
+      if (parentProfile && parentProfile.role === 'admin') {
+        const adminToken = await getValidAdminMpToken(supabaseAdmin, parentProfile.id);
+        if (!adminToken) {
+          return sendJson(res, 400, {
+            adminNotConnected: true,
+            error:
+              'O consultor/parceiro responsável pela sua conta ainda não conectou o Mercado Pago para recebimentos. Solicite ao seu consultor que conecte a conta Mercado Pago no Painel Admin.',
+          });
+        }
+
+        collectorAdminId = parentProfile.id;
+        collectorName = String(parentProfile.barbershop_name || 'Parceiro Autorizado');
+        const configuredPrice = Number(parentProfile.barber_subscription_price || 49.9);
+        splitFeeAmount = Number(platformSettings.split_fee_amount.toFixed(2));
+        transactionAmount = Number(
+          Math.max(configuredPrice, splitFeeAmount + 5).toFixed(2)
+        );
+        isSplitPayment = splitFeeAmount > 0;
+        mpTokenToUse = adminToken;
+      }
+    }
+
+    if (!mpTokenToUse || mpTokenToUse.includes('seu-access-token')) {
+      return sendJson(res, 500, {
+        error:
+          'MP_MASTER_ACCESS_TOKEN não configurado nas Environment Variables do servidor.',
+      });
+    }
+
+    // Reaproveita QR pendente recente (< 20 min) somente se for do mesmo recebedor e mesmo valor
+    const sameCollector =
+      (subRow?.collector_admin_id || null) === (collectorAdminId || null);
+    if (subRow?.mp_payment_id && subRow.status !== 'active' && sameCollector) {
       try {
         const existingMp = await fetchMercadoPagoPayment(
           String(subRow.mp_payment_id),
-          mpAccessToken
+          mpTokenToUse
         );
         if (
           existingMp.status === 'approved' &&
-          Number(existingMp.transaction_amount) >= ACCESS_PRICE_BRL
+          Number(existingMp.transaction_amount) >= transactionAmount
         ) {
-          const nowIso = new Date().toISOString();
           await supabaseAdmin
             .from('subscriptions')
             .update({
               status: 'active',
-              paid_at: nowIso,
+              paid_at: new Date().toISOString(),
               subscription_expires_at: computeNext30DaysISO(),
               amount_paid: Number(existingMp.transaction_amount),
+              collector_admin_id: collectorAdminId,
+              is_split_payment: isSplitPayment,
+              split_fee_amount: splitFeeAmount,
             })
             .eq('user_id', user.id);
           return sendJson(res, 200, { alreadyActive: true });
@@ -84,7 +139,8 @@ export default async function handler(
         if (
           existingMp.status === 'pending' &&
           ageMinutes < 20 &&
-          subRow.mp_qr_code
+          subRow.mp_qr_code &&
+          Number(existingMp.transaction_amount) === transactionAmount
         ) {
           return sendJson(res, 200, {
             alreadyActive: false,
@@ -92,32 +148,41 @@ export default async function handler(
             qrCode: subRow.mp_qr_code,
             qrCodeBase64: subRow.mp_qr_code_base64 || '',
             ticketUrl: subRow.mp_ticket_url || '',
-            amount: ACCESS_PRICE_BRL,
+            amount: transactionAmount,
+            isSplitPayment,
+            collectorName,
           });
         }
       } catch {
-        // Proceed to create a fresh Pix charge
+        // Prossegue gerando uma nova cobrança Pix
       }
     }
 
     const origin = getRequestOrigin(req);
     const bodyPayload: Record<string, unknown> = {
-      transaction_amount: ACCESS_PRICE_BRL,
-      description: 'BarberPro SaaS — Assinatura Mensal (30 dias)',
+      transaction_amount: transactionAmount,
+      description: 'Assinatura 30 dias - Sistema Barbearia',
       payment_method_id: 'pix',
       external_reference: user.id,
       payer: {
         email: user.email || 'usuario@barberpro.app',
       },
     };
+
+    if (isSplitPayment && splitFeeAmount > 0) {
+      bodyPayload.application_fee = splitFeeAmount;
+    }
+
     if (origin && origin.startsWith('https://')) {
-      bodyPayload.notification_url = `${origin}/api/mp-webhook`;
+      bodyPayload.notification_url = collectorAdminId
+        ? `${origin}/api/mp-webhook?collector=${encodeURIComponent(collectorAdminId)}`
+        : `${origin}/api/mp-webhook`;
     }
 
     const mpResponse = await fetch('https://api.mercadopago.com/v1/payments', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${mpAccessToken}`,
+        Authorization: `Bearer ${mpTokenToUse}`,
         'Content-Type': 'application/json',
         'X-Idempotency-Key': `barberpro-${user.id}-${Date.now()}`,
       },
@@ -150,6 +215,9 @@ export default async function handler(
         email: user.email || '',
         status: nextPendingStatus,
         trial_ends_at: subRow?.trial_ends_at || new Date().toISOString(),
+        collector_admin_id: collectorAdminId,
+        is_split_payment: isSplitPayment,
+        split_fee_amount: splitFeeAmount,
         mp_payment_id: String(mpData.id),
         mp_qr_code: qrCode,
         mp_qr_code_base64: qrCodeBase64,
@@ -164,7 +232,9 @@ export default async function handler(
       qrCode,
       qrCodeBase64,
       ticketUrl,
-      amount: ACCESS_PRICE_BRL,
+      amount: transactionAmount,
+      isSplitPayment,
+      collectorName,
     });
   } catch (err) {
     return sendJson(res, 500, {

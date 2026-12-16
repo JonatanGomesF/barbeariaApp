@@ -23,6 +23,22 @@ interface AuthEmailScreenProps {
   onAuthenticated: () => void;
 }
 
+const REF_STORAGE_KEY = 'barberpro_referral_code';
+
+function captureReferralCodeFromUrl(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const ref = (params.get('ref') || '').trim().toUpperCase();
+    if (ref) {
+      localStorage.setItem(REF_STORAGE_KEY, ref);
+      return ref;
+    }
+    return (localStorage.getItem(REF_STORAGE_KEY) || '').trim().toUpperCase();
+  } catch {
+    return '';
+  }
+}
+
 export function AuthEmailScreen({
   isOpen,
   initialMode = 'signup',
@@ -35,6 +51,7 @@ export function AuthEmailScreen({
   const [password, setPassword] = useState('');
   const [barbershopName, setBarbershopName] = useState('');
   const [phone, setPhone] = useState('');
+  const [referralCode] = useState(() => captureReferralCodeFromUrl());
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +99,7 @@ export function AuthEmailScreen({
             password,
             barbershopName: barbershopName.trim(),
             phone: phone.trim(),
+            referralCode: referralCode || undefined,
           }),
         });
 
@@ -163,6 +181,12 @@ export function AuthEmailScreen({
               Voltar grátis
             </button>
           </div>
+
+          {mode === 'signup' && referralCode && (
+            <div className="mt-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-[11px] text-emerald-300">
+              Convite de parceiro vinculado: <strong>{referralCode}</strong>
+            </div>
+          )}
 
           {promptMessage && (
             <div className="mt-4 rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 text-xs text-amber-200">

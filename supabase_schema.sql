@@ -5,28 +5,67 @@
 
 create extension if not exists "pgcrypto";
 
--- 1. TABELA PROFILES (Tenants / Barbearias)
+-- 1. TABELA PROFILES (Master / Admins Revendedores / Barbeiros)
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   email text not null,
   barbershop_name text not null default 'Minha Barbearia',
   slug text unique not null,
   phone text not null default '',
-  role text not null default 'barber' check (role in ('barber', 'admin')),
+  role text not null default 'barber' check (role in ('master', 'admin', 'barber')),
+  parent_admin_id uuid references public.profiles(id) on delete set null,
+  referral_code text unique,
+  is_suspended boolean not null default false,
+  mp_connected boolean not null default false,
+  mp_user_id text,
+  mp_token_expires_at timestamptz,
+  barber_subscription_price numeric(10, 2) not null default 49.90,
   default_slot_minutes integer not null default 30 check (default_slot_minutes in (15, 20, 30, 45, 60)),
   created_at timestamptz not null default now()
 );
 
 create index if not exists idx_profiles_slug on public.profiles(slug);
+create index if not exists idx_profiles_parent_admin on public.profiles(parent_admin_id);
 
 -- Garante colunas necessárias caso public.profiles já exista previamente
+alter table public.profiles drop constraint if exists profiles_role_check;
 alter table public.profiles add column if not exists email text not null default '';
 alter table public.profiles add column if not exists barbershop_name text not null default 'Minha Barbearia';
 alter table public.profiles add column if not exists slug text;
 alter table public.profiles add column if not exists phone text not null default '';
 alter table public.profiles add column if not exists role text not null default 'barber';
+alter table public.profiles add column if not exists parent_admin_id uuid references public.profiles(id) on delete set null;
+alter table public.profiles add column if not exists referral_code text;
+alter table public.profiles add column if not exists is_suspended boolean not null default false;
+alter table public.profiles add column if not exists mp_connected boolean not null default false;
+alter table public.profiles add column if not exists mp_user_id text;
+alter table public.profiles add column if not exists mp_token_expires_at timestamptz;
+alter table public.profiles add column if not exists barber_subscription_price numeric(10, 2) not null default 49.90;
 alter table public.profiles add column if not exists default_slot_minutes integer not null default 30;
 alter table public.profiles add column if not exists created_at timestamptz not null default now();
+alter table public.profiles add constraint profiles_role_check check (role in ('master', 'admin', 'barber'));
+
+-- Tabela privada de tokens OAuth (somente service_role no servidor, nunca exposta ao frontend)
+create table if not exists public.mp_oauth_credentials (
+  admin_id uuid primary key references public.profiles(id) on delete cascade,
+  mp_access_token text not null,
+  mp_refresh_token text not null,
+  mp_user_id text,
+  mp_token_expires_at timestamptz,
+  updated_at timestamptz not null default now()
+);
+
+-- Configurações globais de Split e preço do Master
+create table if not exists public.platform_settings (
+  id text primary key default 'global',
+  split_fee_amount numeric(10, 2) not null default 15.00 check (split_fee_amount >= 0),
+  master_subscription_price numeric(10, 2) not null default 49.90 check (master_subscription_price >= 1),
+  updated_at timestamptz not null default now()
+);
+
+insert into public.platform_settings (id, split_fee_amount, master_subscription_price)
+values ('global', 15.00, 49.90)
+on conflict (id) do nothing;
 
 -- 2. TABELA SUBSCRIPTIONS (Controle de Assinatura & Pix Mercado Pago)
 create table if not exists public.subscriptions (
@@ -38,6 +77,9 @@ create table if not exists public.subscriptions (
   paid_at timestamptz,
   subscription_expires_at timestamptz,
   amount_paid numeric(10, 2),
+  collector_admin_id uuid references public.profiles(id) on delete set null,
+  is_split_payment boolean not null default false,
+  split_fee_amount numeric(10, 2) not null default 0,
   mp_payment_id text,
   mp_qr_code text,
   mp_qr_code_base64 text,
@@ -129,8 +171,23 @@ create index if not exists idx_push_subscriptions_barber
   on public.push_subscriptions(barber_id);
 
 -- ============================================================================
--- FUNÇÃO AUXILIAR ANTI-RECURSÃO PARA SUPER ADMIN
+-- FUNÇÕES AUXILIARES ANTI-RECURSÃO PARA MASTER E ADMIN
 -- ============================================================================
+create or replace function public.is_master()
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles
+    where id = auth.uid()
+      and (role = 'master' or lower(email) = 'jonatan.jc1919@gmail.com')
+  );
+$$;
+
 create or replace function public.is_admin()
 returns boolean
 language sql
@@ -142,7 +199,11 @@ as $$
     select 1
     from public.profiles
     where id = auth.uid()
-      and role = 'admin'
+      and (
+        role = 'master'
+        or lower(email) = 'jonatan.jc1919@gmail.com'
+        or (role = 'admin' and is_suspended = false)
+      )
   );
 $$;
 
@@ -282,12 +343,24 @@ create trigger trg_prevent_double_booking
 -- ROW LEVEL SECURITY (RLS)
 -- ============================================================================
 alter table public.profiles enable row level security;
+alter table public.mp_oauth_credentials enable row level security;
+alter table public.platform_settings enable row level security;
 alter table public.subscriptions enable row level security;
 alter table public.working_hours enable row level security;
 alter table public.services enable row level security;
 alter table public.clients enable row level security;
 alter table public.appointments enable row level security;
 alter table public.push_subscriptions enable row level security;
+
+revoke all on table public.mp_oauth_credentials from anon, authenticated;
+grant all on table public.mp_oauth_credentials to service_role;
+
+drop policy if exists "platform_settings_read_authenticated" on public.platform_settings;
+create policy "platform_settings_read_authenticated"
+  on public.platform_settings for select
+  using (true);
+grant select on table public.platform_settings to anon, authenticated;
+grant all on table public.platform_settings to service_role;
 
 -- PROFILES
 drop policy if exists "profiles_select_own_or_admin_or_public_slug" on public.profiles;

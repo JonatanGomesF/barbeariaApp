@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  ACCESS_PRICE_BRL,
   computeNext30DaysISO,
   createSupabaseAdmin,
   fetchMercadoPagoPayment,
   getServerConfig,
+  getValidAdminMpToken,
   isSubscriptionStillActive,
   readJsonBody,
   sendJson,
@@ -19,11 +19,7 @@ export default async function handler(
   }
 
   try {
-    const { mpAccessToken } = getServerConfig();
-    if (!mpAccessToken) {
-      return sendJson(res, 500, { error: 'Missing MP token' });
-    }
-
+    const { mpMasterAccessToken } = getServerConfig();
     const url = new URL(req.url || '/', 'http://localhost');
     const body = await readJsonBody(req);
 
@@ -49,15 +45,40 @@ export default async function handler(
       return sendJson(res, 200, { ignored: true });
     }
 
-    const mpPayment = await fetchMercadoPagoPayment(paymentId, mpAccessToken);
-    const userId = mpPayment.external_reference;
+    const supabaseAdmin = createSupabaseAdmin();
+
+    // Descobre qual recebedor (Admin OAuth ou Master) gerou esse pagamento
+    let collectorId = (url.searchParams.get('collector') || '').trim();
+    const { data: subByPayment } = await supabaseAdmin
+      .from('subscriptions')
+      .select('user_id, collector_admin_id, mp_payment_id, status, subscription_expires_at')
+      .eq('mp_payment_id', paymentId)
+      .maybeSingle();
+
+    if (!collectorId && subByPayment?.collector_admin_id) {
+      collectorId = String(subByPayment.collector_admin_id);
+    }
+
+    let mpTokenToUse = mpMasterAccessToken;
+    if (collectorId) {
+      const adminToken = await getValidAdminMpToken(supabaseAdmin, collectorId);
+      if (adminToken) {
+        mpTokenToUse = adminToken;
+      }
+    }
+
+    if (!mpTokenToUse) {
+      return sendJson(res, 200, { received: true, skipped: 'missing token' });
+    }
+
+    const mpPayment = await fetchMercadoPagoPayment(paymentId, mpTokenToUse);
+    const userId = mpPayment.external_reference || subByPayment?.user_id || '';
 
     if (
       userId &&
       mpPayment.status === 'approved' &&
-      Number(mpPayment.transaction_amount) >= ACCESS_PRICE_BRL
+      Number(mpPayment.transaction_amount) > 0
     ) {
-      const supabaseAdmin = createSupabaseAdmin();
       const { data: existing } = await supabaseAdmin
         .from('subscriptions')
         .select('*')

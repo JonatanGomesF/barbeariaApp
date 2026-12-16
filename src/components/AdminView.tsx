@@ -1,34 +1,64 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
+  Building2,
   CalendarDays,
+  Check,
   CheckCircle2,
   Clock,
+  Crown,
+  Edit3,
+  Eye,
   Gift,
+  Link2,
   Loader2,
+  Plus,
   Radio,
   RefreshCw,
+  Save,
+  Scissors,
   Search,
+  Settings,
   Shield,
   Sparkles,
   Trash2,
+  Unlock,
   User,
+  UserPlus,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import type { Appointment, PlatformSettings, Profile, Service } from '../types/database';
 
 export interface AdminUserRecord {
   user_id: string;
   email: string;
   display_name: string;
+  phone?: string;
+  slug?: string;
   created_at: string;
   is_admin: boolean;
+  role: 'master' | 'admin' | 'barber';
+  parent_admin_id?: string | null;
+  parent_admin_name?: string;
+  parent_admin_email?: string;
+  origin_label?: string;
+  referral_code?: string;
+  is_suspended?: boolean;
+  mp_connected?: boolean;
+  mp_user_id?: string | null;
+  barber_subscription_price?: number;
+  barbers_count?: number;
+  active_barbers_count?: number;
   status: 'active' | 'trial' | 'expired';
   trial_ends_at: string | null;
   paid_at: string | null;
   subscription_expires_at?: string | null;
   amount_paid: number | null;
+  is_split_payment?: boolean;
+  split_fee_amount?: number;
 }
 
 export interface AdminLiveAppointment {
@@ -36,6 +66,7 @@ export interface AdminLiveAppointment {
   barber_id: string;
   barber_email: string;
   barbershop_name: string;
+  origin_label?: string;
   client_name: string;
   client_phone: string;
   service_name: string;
@@ -48,6 +79,22 @@ export interface AdminLiveAppointment {
   created_at: string;
 }
 
+interface InspectPayload {
+  profile: Profile;
+  services: Service[];
+  appointments: Appointment[];
+}
+
+interface AdminDashboardPayload {
+  callerRole: 'master' | 'admin';
+  callerProfile: Profile | null;
+  platformSettings: PlatformSettings;
+  mpOAuthUrl: string | null;
+  admins: AdminUserRecord[];
+  users: AdminUserRecord[];
+  metrics: Record<string, number>;
+}
+
 interface AdminViewProps {
   accessToken: string;
 }
@@ -57,6 +104,10 @@ function formatDateBR(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
   return d.toLocaleDateString('pt-BR');
+}
+
+function formatBRL(value: number): string {
+  return value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
 function formatAppointmentDayBR(dateStr: string): string {
@@ -78,19 +129,77 @@ function formatRelativeAgo(iso: string, nowMs: number): string {
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
+  const [callerRole, setCallerRole] = useState<'master' | 'admin'>('admin');
+  const [callerProfile, setCallerProfile] = useState<Profile | null>(null);
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>({
+    id: 'global',
+    split_fee_amount: 15,
+    master_subscription_price: 49.9,
+  });
+  const [mpOAuthUrl, setMpOAuthUrl] = useState<string | null>(null);
+  const [admins, setAdmins] = useState<AdminUserRecord[]>([]);
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
+  const [metrics, setMetrics] = useState<Record<string, number>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mp_oauth') === 'error') {
+        return `Mercado Pago OAuth: ${params.get('reason') || 'Falha na autorização OAuth.'}`;
+      }
+    } catch {
+      // ignora
+    }
+    return null;
+  });
+  const [feedback, setFeedback] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mp_oauth') === 'success') {
+        return 'Conta Mercado Pago conectada com sucesso! Recebimentos Pix automáticos ativos.';
+      }
+    } catch {
+      // ignora
+    }
+    return null;
+  });
 
+  // Abas do Master ('barbers' | 'admins' | 'settings')
+  const [masterTab, setMasterTab] = useState<'barbers' | 'admins' | 'settings'>('barbers');
+
+  // Filtros e formulários
   const [search, setSearch] = useState('');
+  const [originFilter, setOriginFilter] = useState<'all' | 'direct' | 'partner'>('all');
   const [emailInput, setEmailInput] = useState('');
   const [trialDays, setTrialDays] = useState('3');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AdminUserRecord | null>(null);
+  const [copiedRef, setCopiedRef] = useState(false);
 
-  // Estado "Acompanhar ao Vivo"
+  // Preço do Admin / Settings do Master
+  const [myPriceInput, setMyPriceInput] = useState('49.90');
+  const [splitFeeInput, setSplitFeeInput] = useState('15.00');
+  const [masterPriceInput, setMasterPriceInput] = useState('49.90');
+
+  // Modal Criar/Editar Revendedor Admin (Master)
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [editingAdmin, setEditingAdmin] = useState<AdminUserRecord | null>(null);
+  const [admName, setAdmName] = useState('');
+  const [admEmail, setAdmEmail] = useState('');
+  const [admPhone, setAdmPhone] = useState('');
+  const [admPassword, setAdmPassword] = useState('');
+  const [admPrice, setAdmPrice] = useState('49.90');
+
+  // Modal Cadastro Direto de Barbeiro (Master ou Admin)
+  const [barberModalOpen, setBarberModalOpen] = useState(false);
+  const [newBarberName, setNewBarberName] = useState('');
+  const [newBarberEmail, setNewBarberEmail] = useState('');
+  const [newBarberPhone, setNewBarberPhone] = useState('');
+  const [newBarberPassword, setNewBarberPassword] = useState('');
+  const [newBarberPlan, setNewBarberPlan] = useState<'trial' | 'active_30d'>('trial');
+
+  // Estado "Acompanhar ao Vivo" (Feed Global / Carteira)
   const [liveOpen, setLiveOpen] = useState(false);
   const [liveAppointments, setLiveAppointments] = useState<AdminLiveAppointment[]>([]);
   const [liveLoading, setLiveLoading] = useState(false);
@@ -99,6 +208,106 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
   const [newArrivalIds, setNewArrivalIds] = useState<string[]>([]);
   const knownIdsRef = useRef<Set<string> | null>(null);
 
+  // Modal "Ao Vivo" por conta específica (Inspect)
+  const [inspectTarget, setInspectTarget] = useState<AdminUserRecord | null>(null);
+  const [inspectData, setInspectData] = useState<InspectPayload | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+
+  // Limpa parâmetros OAuth da URL após leitura inicial
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('mp_oauth')) {
+        url.searchParams.delete('mp_oauth');
+        url.searchParams.delete('reason');
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {
+      // Ignora
+    }
+  }, []);
+
+  const fetchDashboard = useCallback(async (): Promise<AdminDashboardPayload> => {
+    const res = await fetch('/api/admin-subscriptions', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<AdminDashboardPayload> & {
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || `Erro ao carregar painel (${res.status}).`);
+    }
+    return {
+      callerRole: data.callerRole || 'admin',
+      callerProfile: data.callerProfile || null,
+      platformSettings: data.platformSettings || {
+        id: 'global',
+        split_fee_amount: 15,
+        master_subscription_price: 49.9,
+      },
+      mpOAuthUrl: data.mpOAuthUrl || null,
+      admins: data.admins || [],
+      users: data.users || [],
+      metrics: data.metrics || {},
+    };
+  }, [accessToken]);
+
+  const applyPayload = useCallback((payload: AdminDashboardPayload) => {
+    setNowMs(Date.now());
+    setCallerRole(payload.callerRole);
+    setCallerProfile(payload.callerProfile);
+    setPlatformSettings(payload.platformSettings);
+    setMpOAuthUrl(payload.mpOAuthUrl);
+    setAdmins(payload.admins);
+    setUsers(payload.users);
+    setMetrics(payload.metrics);
+    setSplitFeeInput(String(payload.platformSettings.split_fee_amount));
+    setMasterPriceInput(String(payload.platformSettings.master_subscription_price));
+    if (payload.callerProfile?.barber_subscription_price !== undefined) {
+      setMyPriceInput(String(payload.callerProfile.barber_subscription_price));
+    }
+  }, []);
+
+  const loadUsers = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const payload = await fetchDashboard();
+      applyPayload(payload);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Erro ao consultar painel administrativo.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchDashboard, applyPayload]);
+
+  useEffect(() => {
+    let active = true;
+    fetchDashboard()
+      .then((payload) => {
+        if (active) applyPayload(payload);
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : 'Erro ao consultar painel administrativo.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchDashboard, applyPayload]);
+
+  // Feed Ao Vivo
   const fetchLiveAppointments = useCallback(async () => {
     const res = await fetch('/api/admin-subscriptions?live=1', {
       method: 'GET',
@@ -129,10 +338,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
           const newlyAdded = list.filter((a) => !knownIdsRef.current!.has(a.id));
           if (newlyAdded.length > 0) {
             newlyAdded.forEach((a) => knownIdsRef.current!.add(a.id));
-            setNewArrivalIds((prev) => [
-              ...newlyAdded.map((a) => a.id),
-              ...prev,
-            ].slice(0, 30));
+            setNewArrivalIds((prev) =>
+              [...newlyAdded.map((a) => a.id), ...prev].slice(0, 30)
+            );
           }
         }
         setLiveAppointments(list);
@@ -176,12 +384,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
         if (active) setLiveLoading(false);
       });
 
-    // Atualiza automaticamente a cada 4 segundos enquanto estiver no modo Ao Vivo
     const timer = window.setInterval(() => {
       void refreshLive(true);
     }, 4000);
 
-    // Gatilho instantâneo via Supabase Realtime sempre que qualquer barbearia receber agendamento
     let channel: ReturnType<typeof supabase.channel> | null = null;
     if (isSupabaseConfigured) {
       channel = supabase
@@ -205,89 +411,64 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
     };
   }, [liveOpen, fetchLiveAppointments, refreshLive]);
 
-  const filteredLiveAppointments = useMemo(() => {
-    const q = liveSearch.trim().toLowerCase();
-    if (!q) return liveAppointments;
-    return liveAppointments.filter(
-      (a) =>
-        a.barber_email.toLowerCase().includes(q) ||
-        a.barbershop_name.toLowerCase().includes(q) ||
-        a.client_name.toLowerCase().includes(q) ||
-        a.service_name.toLowerCase().includes(q)
-    );
-  }, [liveAppointments, liveSearch]);
+  // Inspeção Ao Vivo de uma barbearia específica
+  const loadInspectAccount = useCallback(
+    async (target: AdminUserRecord) => {
+      setInspectTarget(target);
+      setInspectLoading(true);
+      setInspectData(null);
+      try {
+        const res = await fetch(
+          `/api/admin-subscriptions?inspectUserId=${encodeURIComponent(target.user_id)}`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          inspect?: InspectPayload;
+          error?: string;
+        };
+        if (!res.ok) throw new Error(data.error || 'Erro ao inspecionar conta.');
+        if (data.inspect) setInspectData(data.inspect);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Erro ao abrir conta ao vivo.');
+        setInspectTarget(null);
+      } finally {
+        setInspectLoading(false);
+      }
+    },
+    [accessToken]
+  );
 
-  const fetchUsers = useCallback(async () => {
-    const res = await fetch('/api/admin-subscriptions', {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      users?: AdminUserRecord[];
-      error?: string;
-    };
-    if (!res.ok) {
-      throw new Error(data.error || `Erro ao carregar usuários (${res.status}).`);
-    }
-    return data.users || [];
-  }, [accessToken]);
-
-  const loadUsers = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await fetchUsers();
-      setNowMs(Date.now());
-      setUsers(list);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Erro ao consultar painel admin.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [fetchUsers]);
-
+  // Atualiza modal de inspeção a cada 5s enquanto aberto
   useEffect(() => {
-    let active = true;
-    fetchUsers()
-      .then((list) => {
-        if (active) {
-          setNowMs(Date.now());
-          setUsers(list);
+    if (!inspectTarget) return;
+    const targetId = inspectTarget.user_id;
+    const interval = window.setInterval(async () => {
+      try {
+        const res = await fetch(
+          `/api/admin-subscriptions?inspectUserId=${encodeURIComponent(targetId)}`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          inspect?: InspectPayload;
+        };
+        if (res.ok && data.inspect) {
+          setInspectData(data.inspect);
         }
-      })
-      .catch((err) => {
-        if (active) {
-          setError(
-            err instanceof Error ? err.message : 'Erro ao consultar painel admin.'
-          );
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [fetchUsers]);
+      } catch {
+        // Ignora erro transitório
+      }
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [inspectTarget, accessToken]);
 
-  const runAction = async (
-    action: 'grant_trial' | 'activate' | 'revoke' | 'delete',
-    email: string,
-    days = 3
-  ) => {
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail) {
-      setError('Informe o e-mail cadastrado do usuário.');
-      return;
-    }
-    setBusyKey(`${action}:${cleanEmail}`);
+  const postAdminApi = async (payload: Record<string, unknown>, busyLabel: string) => {
+    setBusyKey(busyLabel);
     setError(null);
     setFeedback(null);
-
     try {
       const res = await fetch('/api/admin-subscriptions', {
         method: 'POST',
@@ -295,13 +476,33 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${accessToken}`,
         },
-        body: JSON.stringify({ action, email: cleanEmail, days }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        throw new Error(data.error || 'Falha ao atualizar acesso.');
+        throw new Error(data.error || 'Falha ao executar ação.');
       }
+      return data;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao executar ação.');
+      throw err;
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
+  const runBarberAction = async (
+    action: 'grant_trial' | 'activate' | 'revoke' | 'delete',
+    email: string,
+    days = 3
+  ) => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError('Informe o e-mail cadastrado do barbeiro.');
+      return;
+    }
+    try {
+      await postAdminApi({ action, email: cleanEmail, days }, `${action}:${cleanEmail}`);
       if (action === 'grant_trial') {
         setFeedback(`Teste gratuito de ${days} dia(s) liberado para ${cleanEmail}!`);
         setEmailInput('');
@@ -314,57 +515,232 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
         setFeedback(`Acesso bloqueado para ${cleanEmail}.`);
       }
       await loadUsers();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao executar ação.');
-    } finally {
-      setBusyKey(null);
+    } catch {
+      // Erro já exibido
+    }
+  };
+
+  const handleCopyReferralLink = async () => {
+    const code = callerProfile?.referral_code || (callerRole === 'master' ? 'MASTER' : '');
+    if (!code) return;
+    const url = `${window.location.origin}/?ref=${code}`;
+    await navigator.clipboard.writeText(url);
+    setCopiedRef(true);
+    setTimeout(() => setCopiedRef(false), 2500);
+  };
+
+  const handleSaveMyPrice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await postAdminApi(
+        {
+          action: 'update_my_price',
+          barber_subscription_price: Number(myPriceInput),
+        },
+        'update_my_price'
+      );
+      setFeedback('Valor da assinatura atualizado com sucesso!');
+      await loadUsers();
+    } catch {
+      // Erro já exibido
+    }
+  };
+
+  const handleSavePlatformSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await postAdminApi(
+        {
+          action: 'update_platform_settings',
+          split_fee_amount: Number(splitFeeInput),
+          master_subscription_price: Number(masterPriceInput),
+        },
+        'update_platform_settings'
+      );
+      setFeedback('Configurações globais de Split e preço direto salvas!');
+      await loadUsers();
+    } catch {
+      // Erro já exibido
+    }
+  };
+
+  const handleSaveAdminForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      if (editingAdmin) {
+        await postAdminApi(
+          {
+            action: 'update_admin',
+            userId: editingAdmin.user_id,
+            name: admName.trim(),
+            phone: admPhone.trim(),
+            barber_subscription_price: Number(admPrice),
+          },
+          'save_admin'
+        );
+        setFeedback(`Parceiro ${editingAdmin.email} atualizado!`);
+      } else {
+        await postAdminApi(
+          {
+            action: 'create_admin',
+            name: admName.trim(),
+            email: admEmail.trim().toLowerCase(),
+            phone: admPhone.trim(),
+            password: admPassword,
+            barber_subscription_price: Number(admPrice),
+          },
+          'save_admin'
+        );
+        setFeedback(`Parceiro Admin ${admEmail} cadastrado com sucesso!`);
+      }
+      setAdminModalOpen(false);
+      await loadUsers();
+    } catch {
+      // Erro já exibido
+    }
+  };
+
+  const handleCreateBarberForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await postAdminApi(
+        {
+          action: 'create_barber',
+          name: newBarberName.trim(),
+          email: newBarberEmail.trim().toLowerCase(),
+          phone: newBarberPhone.trim(),
+          password: newBarberPassword,
+          initialPlan: newBarberPlan,
+          days: Number(trialDays) || 3,
+        },
+        'create_barber'
+      );
+      setFeedback(`Barbearia ${newBarberEmail} cadastrada com sucesso!`);
+      setBarberModalOpen(false);
+      setNewBarberName('');
+      setNewBarberEmail('');
+      setNewBarberPhone('');
+      setNewBarberPassword('');
+      await loadUsers();
+    } catch {
+      // Erro já exibido
     }
   };
 
   const stats = useMemo(() => {
-    const nonAdmin = users.filter((u) => !u.is_admin);
-    const active = nonAdmin.filter(
+    const active = users.filter(
       (u) =>
         u.status === 'active' &&
         (!u.subscription_expires_at ||
           Date.parse(u.subscription_expires_at) > nowMs)
     ).length;
-    const trial = nonAdmin.filter(
+    const trial = users.filter(
       (u) =>
         u.status === 'trial' &&
         u.trial_ends_at &&
         Date.parse(u.trial_ends_at) > nowMs
     ).length;
-    const expired = Math.max(0, nonAdmin.length - active - trial);
-    return { total: nonAdmin.length, active, trial, expired };
+    const expired = Math.max(0, users.length - active - trial);
+    return { total: users.length, active, trial, expired };
   }, [users, nowMs]);
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return users;
-    return users.filter(
-      (u) =>
+    return users.filter((u) => {
+      if (callerRole === 'master' && originFilter !== 'all') {
+        const isDirect = u.origin_label === 'Venda Direta Master';
+        if (originFilter === 'direct' && !isDirect) return false;
+        if (originFilter === 'partner' && isDirect) return false;
+      }
+      if (!q) return true;
+      return (
         u.email.toLowerCase().includes(q) ||
-        u.display_name.toLowerCase().includes(q)
+        u.display_name.toLowerCase().includes(q) ||
+        (u.origin_label || '').toLowerCase().includes(q)
+      );
+    });
+  }, [users, search, callerRole, originFilter]);
+
+  const filteredAdmins = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return admins;
+    return admins.filter(
+      (a) =>
+        a.email.toLowerCase().includes(q) ||
+        a.display_name.toLowerCase().includes(q) ||
+        (a.referral_code || '').toLowerCase().includes(q)
     );
-  }, [users, search]);
+  }, [admins, search]);
+
+  const filteredLiveAppointments = useMemo(() => {
+    const q = liveSearch.trim().toLowerCase();
+    if (!q) return liveAppointments;
+    return liveAppointments.filter(
+      (a) =>
+        a.barber_email.toLowerCase().includes(q) ||
+        a.barbershop_name.toLowerCase().includes(q) ||
+        a.client_name.toLowerCase().includes(q) ||
+        a.service_name.toLowerCase().includes(q) ||
+        (a.origin_label || '').toLowerCase().includes(q)
+    );
+  }, [liveAppointments, liveSearch]);
+
+  const isMaster = callerRole === 'master';
+  const myReferralCode = callerProfile?.referral_code || (isMaster ? 'MASTER' : '');
+  const minAllowedPrice = Math.max(25, platformSettings.split_fee_amount + 5);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-5">
+      {/* Cabeçalho Master ou Admin */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <Shield className="h-5 w-5 text-amber-400 shrink-0" />
+          <div className="flex items-center gap-2">
+            {isMaster ? (
+              <Crown className="h-5 w-5 text-amber-400 shrink-0" />
+            ) : (
+              <Shield className="h-5 w-5 text-amber-400 shrink-0" />
+            )}
             <h1 className="text-xl font-extrabold tracking-tight text-zinc-100 truncate">
-              Painel Admin
+              {isMaster ? 'Painel Master (Super Admin)' : 'Painel Admin (Parceiro)'}
             </h1>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                isMaster
+                  ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                  : 'bg-purple-500/15 border-purple-500/35 text-purple-300'
+              }`}
+            >
+              {isMaster ? 'MASTER' : 'PARCEIRO'}
+            </span>
           </div>
-          <p className="text-xs text-zinc-400">
-            Libere testes gratuitos por e-mail cadastrado e gerencie assinaturas de 30 dias
+          <p className="text-xs text-zinc-400 mt-0.5">
+            {isMaster
+              ? 'Controle global de Revendedores, Split R$ 15,00, Vendas Diretas e Monitoramento Ao Vivo'
+              : 'Conecte seu Mercado Pago, defina sua mensalidade e gerencie apenas os barbeiros da sua carteira'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {myReferralCode && (
+            <button
+              type="button"
+              onClick={handleCopyReferralLink}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-amber-500/35 text-amber-300 px-3 py-2 text-xs font-bold transition cursor-pointer"
+            >
+              {copiedRef ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  Link de Venda Copiado!
+                </>
+              ) : (
+                <>
+                  <Link2 className="w-3.5 h-3.5" />
+                  Copiar Meu Link de Venda
+                </>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -407,9 +783,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
         </div>
       </div>
 
-      {/* FEED AO VIVO DE TODAS AS BARBEARIAS */}
+      {/* FEED AO VIVO (Mantido intacto, escopado por hierarquia) */}
       {liveOpen && (
-        <section className="rounded-2xl bg-zinc-900 border border-emerald-500/35 p-4 space-y-3 shadow-xl">
+        <section className="rounded-2xl bg-zinc-900/90 backdrop-blur-md border border-emerald-500/35 p-4 space-y-3 shadow-xl">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
@@ -423,7 +799,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
                   </span>
                 </h2>
                 <p className="text-[11px] text-zinc-400">
-                  Feed em tempo real de todos os agendamentos feitos nas barbearias do app
+                  {isMaster
+                    ? 'Feed global em tempo real de todas as barbearias da plataforma'
+                    : 'Feed em tempo real apenas das barbearias da sua carteira'}
                 </p>
               </div>
             </div>
@@ -494,6 +872,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
                           <span className="text-[11px] font-semibold text-amber-300">
                             {item.barbershop_name}
                           </span>
+                          {isMaster && item.origin_label && (
+                            <span className="rounded-full bg-zinc-800 border border-zinc-700 px-2 py-0.5 text-[10px] text-zinc-300">
+                              {item.origin_label}
+                            </span>
+                          )}
                         </div>
 
                         <p className="text-xs sm:text-sm text-zinc-100 leading-snug">
@@ -516,10 +899,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
                             <CalendarDays className="w-3 h-3 text-zinc-500" />
                             {item.service_name}
                             {item.service_price !== null
-                              ? ` (${item.service_price.toLocaleString('pt-BR', {
-                                  style: 'currency',
-                                  currency: 'BRL',
-                                })})`
+                              ? ` (${formatBRL(item.service_price)})`
                               : ''}
                           </span>
                         </div>
@@ -549,276 +929,1039 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
         </section>
       )}
 
-      {/* Resumo */}
-      <section className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
-          <p className="text-[11px] text-zinc-400">Barbearias</p>
-          <p className="text-lg font-black tabular-nums text-zinc-100">
-            {stats.total}
-          </p>
-        </div>
-        <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
-          <p className="text-[11px] text-emerald-400">Pagos</p>
-          <p className="text-lg font-black tabular-nums text-emerald-400">
-            {stats.active}
-          </p>
-        </div>
-        <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
-          <p className="text-[11px] text-amber-400">Em Teste</p>
-          <p className="text-lg font-black tabular-nums text-amber-400">
-            {stats.trial}
-          </p>
-        </div>
-        <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
-          <p className="text-[11px] text-red-400">Bloqueados</p>
-          <p className="text-lg font-black tabular-nums text-red-400">
-            {stats.expired}
-          </p>
-        </div>
-      </section>
+      {/* SEÇÃO DESTACADA DO ADMIN: CONFIGURAR RECEBIMENTOS (PIX AUTOMÁTICO OAUTH) */}
+      {!isMaster && (
+        <section className="rounded-2xl bg-gradient-to-br from-zinc-900/95 via-zinc-900/90 to-emerald-500/10 border border-emerald-500/30 p-5 space-y-4 shadow-xl">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                <Wallet className="w-5 h-5 text-emerald-400" />
+              </div>
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-zinc-100">
+                  Configurar Recebimentos (Pix Automático)
+                </h2>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  As mensalidades pagas pelos seus barbeiros caem direto na sua conta Mercado Pago,
+                  já descontando automaticamente{' '}
+                  <strong className="text-amber-300">
+                    {formatBRL(platformSettings.split_fee_amount)}
+                  </strong>{' '}
+                  de repasse da plataforma.
+                </p>
+              </div>
+            </div>
 
-      {/* Liberar Teste Gratuito para E-mail Específico */}
-      <section className="rounded-2xl bg-zinc-900 border border-amber-500/25 p-4 space-y-3">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
-            <Gift className="h-4 w-4" />
+            {callerProfile?.mp_connected ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 px-3 py-1 text-xs font-bold text-emerald-300 self-start sm:self-center shrink-0">
+                <CheckCircle2 className="w-4 h-4" />
+                Conta Mercado Pago Conectada
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 border border-amber-500/40 px-3 py-1 text-xs font-bold text-amber-300 self-start sm:self-center shrink-0">
+                <Clock className="w-4 h-4" />
+                Conexão Pendente
+              </span>
+            )}
           </div>
-          <div className="min-w-0">
-            <h2 className="text-sm font-bold text-zinc-100">
-              Conceder Teste Gratuito
-            </h2>
-            <p className="text-[11px] text-zinc-400">
-              Libera apenas para o e-mail cadastrado informado
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-end">
+            <div className="space-y-2">
+              {mpOAuthUrl ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={mpOAuthUrl}
+                    className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
+                      callerProfile?.mp_connected
+                        ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700'
+                        : 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-lg shadow-emerald-500/20'
+                    }`}
+                  >
+                    <Wallet className="w-4 h-4" />
+                    {callerProfile?.mp_connected
+                      ? 'Reconectar / Trocar Conta Mercado Pago'
+                      : 'Conectar minha conta Mercado Pago'}
+                  </a>
+
+                  {callerProfile?.mp_connected && (
+                    <button
+                      type="button"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => {
+                        void postAdminApi({ action: 'disconnect_mp' }, 'disconnect_mp').then(
+                          () => {
+                            setFeedback('Conta Mercado Pago desconectada.');
+                            return loadUsers();
+                          }
+                        );
+                      }}
+                      className="rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-300 px-3 py-2.5 text-xs font-semibold cursor-pointer"
+                    >
+                      Desconectar
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200">
+                  OAuth aguardando configuração de <code>MP_CLIENT_ID</code> e{' '}
+                  <code>MP_CLIENT_SECRET</code> pelo Master na Vercel.
+                </div>
+              )}
+
+              {callerProfile?.mp_connected && callerProfile.mp_user_id && (
+                <p className="text-[11px] text-zinc-400">
+                  Conta MP vinculada: <strong className="text-zinc-200">{callerProfile.mp_user_id}</strong>
+                </p>
+              )}
+            </div>
+
+            <form onSubmit={handleSaveMyPrice} className="space-y-1.5">
+              <label className="block text-xs font-medium text-zinc-300">
+                Valor da assinatura de 30 dias para seus barbeiros (R$)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  step="0.10"
+                  min={minAllowedPrice}
+                  required
+                  value={myPriceInput}
+                  onChange={(e) => setMyPriceInput(e.target.value)}
+                  className="flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2 text-sm font-bold text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={busyKey === 'update_my_price'}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-4 py-2 text-xs cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  Salvar Valor
+                </button>
+              </div>
+              <p className="text-[11px] text-zinc-400">
+                Mínimo {formatBRL(minAllowedPrice)} • Líquido por venda:{' '}
+                <strong className="text-emerald-400">
+                  {formatBRL(
+                    Math.max(0, (Number(myPriceInput) || 0) - platformSettings.split_fee_amount)
+                  )}
+                </strong>
+              </p>
+            </form>
+          </div>
+        </section>
+      )}
+
+      {/* DASHBOARD METRICS */}
+      {isMaster ? (
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3.5">
+            <p className="text-[11px] text-zinc-400">Revendedores (Admins)</p>
+            <p className="text-xl font-black text-zinc-100 mt-1">
+              {metrics.activeAdmins ?? admins.length}
+              <span className="text-xs font-normal text-zinc-400">
+                {' '}
+                / {metrics.connectedAdmins ?? 0} MP ativo
+              </span>
             </p>
           </div>
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            runAction('grant_trial', emailInput, Number(trialDays) || 3);
-          }}
-          className="space-y-2.5"
-        >
-          <input
-            type="email"
-            required
-            value={emailInput}
-            onChange={(e) => setEmailInput(e.target.value)}
-            placeholder="E-mail cadastrado do barbeiro (ex.: cliente@gmail.com)"
-            className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
-          />
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5">
-              {[3, 7, 15].map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setTrialDays(String(d))}
-                  className={`rounded-xl px-2.5 py-1.5 text-xs font-bold transition cursor-pointer ${
-                    trialDays === String(d)
-                      ? 'bg-amber-500 text-zinc-950'
-                      : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                  }`}
-                >
-                  {d} dias
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-1.5 ml-auto">
-              <span className="text-[11px] text-zinc-400">Dias:</span>
-              <input
-                type="number"
-                min={1}
-                max={365}
-                value={trialDays}
-                onChange={(e) => setTrialDays(e.target.value)}
-                className="w-16 rounded-xl border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-center text-xs font-bold text-zinc-100 focus:border-amber-500 focus:outline-none"
-              />
-            </div>
+          <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3.5">
+            <p className="text-[11px] text-zinc-400">Barbearias (Diretas vs Admins)</p>
+            <p className="text-xl font-black text-amber-400 mt-1">
+              {metrics.directBarbers ?? 0}
+              <span className="text-xs font-normal text-zinc-400"> diretas • </span>
+              <span className="text-purple-300">{metrics.partnerBarbers ?? 0}</span>
+              <span className="text-xs font-normal text-zinc-400"> parceiros</span>
+            </p>
           </div>
+          <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3.5">
+            <p className="text-[11px] text-emerald-400">Receita Split ({formatBRL(platformSettings.split_fee_amount)}/ativ.)</p>
+            <p className="text-xl font-black text-emerald-400 mt-1">
+              {formatBRL(metrics.estimatedSplitRevenue ?? 0)}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3.5">
+            <p className="text-[11px] text-sky-400">Receita Vendas Diretas</p>
+            <p className="text-xl font-black text-sky-300 mt-1">
+              {formatBRL(metrics.estimatedDirectRevenue ?? 0)}
+            </p>
+          </div>
+        </section>
+      ) : (
+        <section className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3 text-center">
+            <p className="text-[11px] text-zinc-400">Minha Carteira</p>
+            <p className="text-lg font-black tabular-nums text-zinc-100">{stats.total}</p>
+          </div>
+          <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3 text-center">
+            <p className="text-[11px] text-emerald-400">Ativos</p>
+            <p className="text-lg font-black tabular-nums text-emerald-400">{stats.active}</p>
+          </div>
+          <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3 text-center">
+            <p className="text-[11px] text-amber-400">Em Teste</p>
+            <p className="text-lg font-black tabular-nums text-amber-400">{stats.trial}</p>
+          </div>
+          <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3 text-center">
+            <p className="text-[11px] text-emerald-300">Receita Líq. Estimada</p>
+            <p className="text-lg font-black tabular-nums text-emerald-300">
+              {formatBRL(metrics.estimatedMonthlyNetRevenue ?? 0)}
+            </p>
+          </div>
+        </section>
+      )}
+
+      {/* NAVEGAÇÃO DO PAINEL MASTER */}
+      {isMaster && (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setMasterTab('barbers')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold border transition cursor-pointer ${
+              masterTab === 'barbers'
+                ? 'bg-amber-500 text-zinc-950 border-amber-400'
+                : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-700'
+            }`}
+          >
+            <Scissors className="w-3.5 h-3.5" />
+            Todas as Barbearias ({users.length})
+          </button>
 
           <button
-            type="submit"
-            disabled={Boolean(busyKey)}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-2.5 text-xs font-bold text-zinc-950 hover:bg-amber-400 transition disabled:opacity-60 cursor-pointer"
+            type="button"
+            onClick={() => setMasterTab('admins')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold border transition cursor-pointer ${
+              masterTab === 'admins'
+                ? 'bg-purple-500 text-white border-purple-400'
+                : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-700'
+            }`}
           >
-            {busyKey?.startsWith('grant_trial:') ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Gift className="h-4 w-4" />
-            )}
-            <span>Liberar Teste de {trialDays || 3} dia(s)</span>
+            <Building2 className="w-3.5 h-3.5" />
+            Revendedores / Admins ({admins.length})
           </button>
-        </form>
 
-        {feedback && (
-          <p className="rounded-xl bg-emerald-500/15 border border-emerald-500/25 px-3 py-2 text-xs text-emerald-400">
-            {feedback}
-          </p>
-        )}
-
-        {error && (
-          <p className="rounded-xl bg-red-500/15 border border-red-500/25 px-3 py-2 text-xs text-red-300 break-words">
-            {error}
-          </p>
-        )}
-      </section>
-
-      {/* Busca */}
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Filtrar usuários por e-mail ou nome da barbearia..."
-          className="w-full rounded-xl border border-zinc-800 bg-zinc-900 py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
-        />
-      </div>
-
-      {loading && users.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-12 gap-2 text-zinc-400">
-          <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
-          <p className="text-xs">Carregando usuários cadastrados...</p>
+          <button
+            type="button"
+            onClick={() => setMasterTab('settings')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold border transition cursor-pointer ${
+              masterTab === 'settings'
+                ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-700'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" />
+            Split &amp; Preço Direto
+          </button>
         </div>
-      ) : filteredUsers.length === 0 ? (
-        <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-8 text-center space-y-2">
-          <Users className="mx-auto h-8 w-8 text-zinc-600" />
-          <p className="text-xs text-zinc-400">
-            Nenhum usuário encontrado.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-2.5">
-          {filteredUsers.map((u) => {
-            const trialValid =
-              u.status === 'trial' &&
-              u.trial_ends_at &&
-              Date.parse(u.trial_ends_at) > nowMs;
-            const activeValid =
-              u.status === 'active' &&
-              (!u.subscription_expires_at ||
-                Date.parse(u.subscription_expires_at) > nowMs);
-            const effectiveStatus = u.is_admin
-              ? 'admin'
-              : activeValid
-              ? 'active'
-              : trialValid
-              ? 'trial'
-              : 'expired';
+      )}
 
-            const badge =
-              effectiveStatus === 'admin'
-                ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                : effectiveStatus === 'active'
-                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                : effectiveStatus === 'trial'
-                ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
-                : 'bg-red-500/15 text-red-400 border-red-500/30';
+      {feedback && (
+        <p className="rounded-xl bg-emerald-500/15 border border-emerald-500/25 px-3.5 py-2.5 text-xs text-emerald-300">
+          {feedback}
+        </p>
+      )}
 
-            const badgeLabel =
-              effectiveStatus === 'admin'
-                ? 'Admin'
-                : effectiveStatus === 'active'
-                ? 'Pago / Ativo'
-                : effectiveStatus === 'trial'
-                ? 'Em Teste'
-                : 'Bloqueado';
+      {error && (
+        <p className="rounded-xl bg-red-500/15 border border-red-500/25 px-3.5 py-2.5 text-xs text-red-300 break-words">
+          {error}
+        </p>
+      )}
 
-            return (
-              <div
-                key={u.user_id}
-                className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-3"
+      {/* ABA 3 DO MASTER: CONFIGURAÇÕES DO SPLIT GLOBAL */}
+      {isMaster && masterTab === 'settings' && (
+        <section className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
+          <div>
+            <h2 className="text-base font-bold text-zinc-100">
+              Configuração do Split Global &amp; Venda Direta
+            </h2>
+            <p className="text-xs text-zinc-400">
+              Ajuste a taxa fixa de Split aplicada automaticamente (<code>application_fee</code>) em
+              toda mensalidade paga nas carteiras dos revendedores Admin.
+            </p>
+          </div>
+
+          <form onSubmit={handleSavePlatformSettings} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
+                Split por mensalidade de Admin (R$)
+              </label>
+              <input
+                type="number"
+                step="0.50"
+                min="0"
+                required
+                value={splitFeeInput}
+                onChange={(e) => setSplitFeeInput(e.target.value)}
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm font-bold text-emerald-400 focus:border-emerald-500 focus:outline-none"
+              />
+              <p className="text-[11px] text-zinc-500 mt-1">
+                Padrão: R$ 15,00 depositados direto na conta Mercado Pago do Master.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
+                Valor da Assinatura Direta do Master (R$)
+              </label>
+              <input
+                type="number"
+                step="0.10"
+                min="1"
+                required
+                value={masterPriceInput}
+                onChange={(e) => setMasterPriceInput(e.target.value)}
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm font-bold text-amber-400 focus:border-amber-500 focus:outline-none"
+              />
+              <p className="text-[11px] text-zinc-500 mt-1">
+                100% do valor vai direto para a conta do Master via <code>MP_MASTER_ACCESS_TOKEN</code>.
+              </p>
+            </div>
+
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                disabled={busyKey === 'update_platform_settings'}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold px-5 py-2.5 text-xs cursor-pointer disabled:opacity-50"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-bold text-zinc-100">
-                      {u.email}
-                    </p>
-                    <p className="text-[11px] text-zinc-400 truncate">
-                      {u.display_name || 'Barbearia'} • Cadastro{' '}
-                      {formatDateBR(u.created_at)}
-                    </p>
-                    {effectiveStatus === 'trial' && u.trial_ends_at && (
-                      <p className="mt-0.5 flex items-center gap-1 text-[11px] text-sky-400">
-                        <Clock className="h-3 w-3 shrink-0" />
-                        Teste até {formatDateBR(u.trial_ends_at)}
-                      </p>
-                    )}
-                    {effectiveStatus === 'active' && u.paid_at && !u.is_admin && (
-                      <p className="mt-0.5 flex items-center gap-1 text-[11px] text-emerald-400">
-                        <CheckCircle2 className="h-3 w-3 shrink-0" />
-                        Pago em {formatDateBR(u.paid_at)}
-                        {u.subscription_expires_at
-                          ? ` • Expira em ${formatDateBR(u.subscription_expires_at)}`
-                          : ''}
-                      </p>
-                    )}
-                  </div>
+                <Save className="w-4 h-4" />
+                Salvar Configurações Globais
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${badge}`}
-                    >
-                      {badgeLabel}
-                    </span>
+      {/* ABA 2 DO MASTER: GESTÃO DE REVENDEDORES (ADMINS) */}
+      {isMaster && masterTab === 'admins' && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar revendedor Admin por nome, e-mail ou código..."
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-900 py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-purple-500 focus:outline-none"
+              />
+            </div>
 
-                    {!u.is_admin && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingAdmin(null);
+                setAdmName('');
+                setAdmEmail('');
+                setAdmPhone('');
+                setAdmPassword('');
+                setAdmPrice(String(platformSettings.master_subscription_price || 49.9));
+                setAdminModalOpen(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-white font-bold px-4 py-2.5 text-xs cursor-pointer shrink-0"
+            >
+              <UserPlus className="w-4 h-4" />
+              Novo Revendedor Admin
+            </button>
+          </div>
+
+          {filteredAdmins.length === 0 ? (
+            <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-8 text-center text-xs text-zinc-400">
+              Nenhum revendedor Admin cadastrado ainda. Clique em &quot;Novo Revendedor Admin&quot;.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredAdmins.map((adm) => (
+                <div
+                  key={adm.user_id}
+                  className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold text-zinc-100">
+                          {adm.display_name || 'Parceiro Admin'}
+                        </p>
+                        {adm.mp_connected ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Mercado Pago Conectado
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/35 px-2.5 py-0.5 text-[10px] font-bold text-amber-300">
+                            <Clock className="w-3 h-3" />
+                            Pendente
+                          </span>
+                        )}
+                        {adm.is_suspended && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-red-500/20 border border-red-500/40 px-2.5 py-0.5 text-[10px] font-bold text-red-300">
+                            <Ban className="w-3 h-3" />
+                            Suspenso
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-xs text-zinc-400">
+                        {adm.email} • Código: <strong className="text-amber-300">{adm.referral_code}</strong> •
+                        Mensalidade: <strong className="text-emerald-300">{formatBRL(adm.barber_subscription_price || 49.9)}</strong>
+                      </p>
+                      <p className="text-[11px] text-zinc-400">
+                        Carteira: <strong className="text-zinc-200">{adm.barbers_count ?? 0}</strong> barbearias ({adm.active_barbers_count ?? 0} pagas)
+                        {adm.mp_user_id ? ` • MP ID: ${adm.mp_user_id}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void loadInspectAccount(adm)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 px-2.5 py-1.5 text-[11px] font-bold cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Ao Vivo
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingAdmin(adm);
+                          setAdmName(adm.display_name || '');
+                          setAdmEmail(adm.email);
+                          setAdmPhone(adm.phone || '');
+                          setAdmPassword('');
+                          setAdmPrice(String(adm.barber_subscription_price || 49.9));
+                          setAdminModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Editar
+                      </button>
+
                       <button
                         type="button"
                         disabled={Boolean(busyKey)}
-                        onClick={() => setDeleteTarget(u)}
-                        title={`Excluir ${u.email} do banco`}
-                        aria-label={`Excluir ${u.email}`}
-                        className="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition disabled:opacity-50 cursor-pointer"
+                        onClick={() => {
+                          void postAdminApi(
+                            {
+                              action: 'toggle_suspend_admin',
+                              userId: adm.user_id,
+                              suspended: !adm.is_suspended,
+                            },
+                            `suspend:${adm.user_id}`
+                          ).then(() => {
+                            setFeedback(
+                              adm.is_suspended
+                                ? `Parceiro ${adm.email} reativado!`
+                                : `Parceiro ${adm.email} suspenso (barbeiros ativos dele continuam operando).`
+                            );
+                            return loadUsers();
+                          });
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold border cursor-pointer ${
+                          adm.is_suspended
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                            : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                        }`}
                       >
-                        <Trash2 className="h-4 w-4" />
+                        {adm.is_suspended ? (
+                          <>
+                            <Unlock className="w-3.5 h-3.5" />
+                            Reativar
+                          </>
+                        ) : (
+                          <>
+                            <Ban className="w-3.5 h-3.5" />
+                            Suspender
+                          </>
+                        )}
                       </button>
-                    )}
+
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => setDeleteTarget(adm)}
+                        className="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                        title="Excluir Admin"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ABA PRINCIPAL DE BARBEARIAS (MASTER: TODAS | ADMIN: CARTEIRA ISOLADA) */}
+      {(!isMaster || masterTab === 'barbers') && (
+        <>
+          {/* Conceder Teste / Cadastrar Barbearia */}
+          <section className="rounded-2xl bg-zinc-900/90 border border-amber-500/25 p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+                  <Gift className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-zinc-100">
+                    Conceder Teste ou Cadastrar Barbearia
+                  </h2>
+                  <p className="text-[11px] text-zinc-400">
+                    {isMaster
+                      ? 'Libere testes por e-mail ou cadastre uma venda direta vinculada ao Master'
+                      : 'Libere testes para barbeiros da sua carteira ou cadastre uma nova barbearia'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setBarberModalOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold px-3.5 py-2 text-xs cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Cadastrar Barbearia
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runBarberAction('grant_trial', emailInput, Number(trialDays) || 3);
+              }}
+              className="space-y-2.5"
+            >
+              <input
+                type="email"
+                required
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="E-mail cadastrado do barbeiro (ex.: cliente@gmail.com)"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
+              />
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  {[3, 7, 15].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setTrialDays(String(d))}
+                      className={`rounded-xl px-2.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                        trialDays === String(d)
+                          ? 'bg-amber-500 text-zinc-950'
+                          : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                      }`}
+                    >
+                      {d} dias
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1.5 ml-auto">
+                  <span className="text-[11px] text-zinc-400">Dias:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={trialDays}
+                    onChange={(e) => setTrialDays(e.target.value)}
+                    className="w-16 rounded-xl border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-center text-xs font-bold text-zinc-100 focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={Boolean(busyKey)}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-2.5 text-xs font-bold text-zinc-950 hover:bg-amber-400 transition disabled:opacity-60 cursor-pointer"
+              >
+                {busyKey?.startsWith('grant_trial:') ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Gift className="h-4 w-4" />
+                )}
+                <span>Liberar Teste de {trialDays || 3} dia(s)</span>
+              </button>
+            </form>
+          </section>
+
+          {/* Busca + Filtro Origem (Master) */}
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filtrar por e-mail, barbearia ou vendedor..."
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-900 py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+
+            {isMaster && (
+              <div className="flex gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'Todas' },
+                    { id: 'direct', label: 'Direta Master' },
+                    { id: 'partner', label: 'Via Admins' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setOriginFilter(f.id)}
+                    className={`rounded-xl px-3 py-2 text-xs font-semibold border cursor-pointer ${
+                      originFilter === f.id
+                        ? 'bg-amber-500 text-zinc-950 border-amber-400'
+                        : 'bg-zinc-900 text-zinc-300 border-zinc-800'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {loading && users.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-12 gap-2 text-zinc-400">
+              <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+              <p className="text-xs">Carregando barbearias cadastradas...</p>
+            </div>
+          ) : filteredUsers.length === 0 ? (
+            <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-8 text-center space-y-2">
+              <Users className="mx-auto h-8 w-8 text-zinc-600" />
+              <p className="text-xs text-zinc-400">Nenhuma barbearia encontrada.</p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredUsers.map((u) => {
+                const trialValid =
+                  u.status === 'trial' &&
+                  u.trial_ends_at &&
+                  Date.parse(u.trial_ends_at) > nowMs;
+                const activeValid =
+                  u.status === 'active' &&
+                  (!u.subscription_expires_at ||
+                    Date.parse(u.subscription_expires_at) > nowMs);
+                const effectiveStatus = activeValid
+                  ? 'active'
+                  : trialValid
+                    ? 'trial'
+                    : 'expired';
+
+                const badge =
+                  effectiveStatus === 'active'
+                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                    : effectiveStatus === 'trial'
+                      ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
+                      : 'bg-red-500/15 text-red-400 border-red-500/30';
+
+                const badgeLabel =
+                  effectiveStatus === 'active'
+                    ? 'Pago / Ativo'
+                    : effectiveStatus === 'trial'
+                      ? 'Em Teste'
+                      : 'Bloqueado';
+
+                const isPartnerOrigin =
+                  u.origin_label && u.origin_label !== 'Venda Direta Master';
+
+                return (
+                  <div
+                    key={u.user_id}
+                    className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="truncate text-sm font-bold text-zinc-100">
+                            {u.email}
+                          </p>
+                          {isMaster && u.origin_label && (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                                isPartnerOrigin
+                                  ? 'bg-purple-500/15 border-purple-500/30 text-purple-300'
+                                  : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                              }`}
+                            >
+                              {u.origin_label}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-zinc-400 truncate">
+                          {u.display_name || 'Barbearia'} • Cadastro {formatDateBR(u.created_at)}
+                        </p>
+                        {effectiveStatus === 'trial' && u.trial_ends_at && (
+                          <p className="mt-0.5 flex items-center gap-1 text-[11px] text-sky-400">
+                            <Clock className="h-3 w-3 shrink-0" />
+                            Teste até {formatDateBR(u.trial_ends_at)}
+                          </p>
+                        )}
+                        {effectiveStatus === 'active' && u.paid_at && (
+                          <p className="mt-0.5 flex items-center gap-1 text-[11px] text-emerald-400">
+                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                            Pago em {formatDateBR(u.paid_at)}
+                            {u.subscription_expires_at
+                              ? ` • Expira em ${formatDateBR(u.subscription_expires_at)}`
+                              : ''}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${badge}`}
+                        >
+                          {badgeLabel}
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={() => void loadInspectAccount(u)}
+                          title="Visualizar conta Ao Vivo"
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 px-2 py-1 text-[10px] font-bold cursor-pointer"
+                        >
+                          <Eye className="h-3 w-3" />
+                          Ao Vivo
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => setDeleteTarget(u)}
+                          title={`Excluir ${u.email} do banco`}
+                          aria-label={`Excluir ${u.email}`}
+                          className="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() =>
+                          void runBarberAction('grant_trial', u.email, Number(trialDays) || 3)
+                        }
+                        className="flex items-center justify-center gap-1 rounded-xl bg-amber-500/15 border border-amber-500/30 py-2 text-[11px] font-bold text-amber-400 hover:bg-amber-500/25 transition disabled:opacity-50 cursor-pointer"
+                      >
+                        <Gift className="h-3 w-3" />
+                        Teste {trialDays || 3}d
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void runBarberAction('activate', u.email)}
+                        className="flex items-center justify-center gap-1 rounded-xl bg-emerald-500/15 border border-emerald-500/30 py-2 text-[11px] font-bold text-emerald-400 hover:bg-emerald-500/25 transition disabled:opacity-50 cursor-pointer"
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        Liberar 30d
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void runBarberAction('revoke', u.email)}
+                        className="flex items-center justify-center gap-1 rounded-xl bg-red-500/15 border border-red-500/30 py-2 text-[11px] font-bold text-red-400 hover:bg-red-500/25 transition disabled:opacity-50 cursor-pointer"
+                      >
+                        <Ban className="h-3 w-3" />
+                        Bloquear
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Modal Criar / Editar Revendedor Admin (Master) */}
+      {adminModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl bg-zinc-900 border border-purple-500/30 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-zinc-100">
+                {editingAdmin ? 'Editar Revendedor Admin' : 'Novo Revendedor Admin'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAdminModalOpen(false)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAdminForm} className="space-y-3">
+              <div>
+                <label className="block text-xs text-zinc-300 mb-1">Nome do Parceiro</label>
+                <input
+                  type="text"
+                  required
+                  value={admName}
+                  onChange={(e) => setAdmName(e.target.value)}
+                  placeholder="Ex: Consultor Carlos"
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:border-purple-500 focus:outline-none"
+                />
+              </div>
+
+              {!editingAdmin && (
+                <>
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">E-mail de Login</label>
+                    <input
+                      type="email"
+                      required
+                      value={admEmail}
+                      onChange={(e) => setAdmEmail(e.target.value)}
+                      placeholder="parceiro@email.com"
+                      className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:border-purple-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">Senha Inicial</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={admPassword}
+                      onChange={(e) => setAdmPassword(e.target.value)}
+                      placeholder="Mínimo 6 caracteres"
+                      className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:border-purple-500 focus:outline-none"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-zinc-300 mb-1">WhatsApp</label>
+                  <input
+                    type="tel"
+                    value={admPhone}
+                    onChange={(e) => setAdmPhone(e.target.value)}
+                    placeholder="(11) 99999-9999"
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:border-purple-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-300 mb-1">Preço Mensal (R$)</label>
+                  <input
+                    type="number"
+                    step="0.10"
+                    min={minAllowedPrice}
+                    required
+                    value={admPrice}
+                    onChange={(e) => setAdmPrice(e.target.value)}
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:border-purple-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busyKey === 'save_admin'}
+                className="w-full rounded-xl bg-purple-500 hover:bg-purple-400 text-white font-bold py-2.5 text-xs cursor-pointer disabled:opacity-50"
+              >
+                {busyKey === 'save_admin'
+                  ? 'Salvando...'
+                  : editingAdmin
+                    ? 'Salvar Alterações'
+                    : 'Criar Conta Revendedor Admin'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Cadastrar Barbearia (Master Direta ou Admin Carteira) */}
+      {barberModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl bg-zinc-900 border border-amber-500/30 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-zinc-100">
+                {isMaster ? 'Nova Venda Direta (Master)' : 'Cadastrar Barbearia na Carteira'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setBarberModalOpen(false)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateBarberForm} className="space-y-3">
+              <div>
+                <label className="block text-xs text-zinc-300 mb-1">Nome da Barbearia</label>
+                <input
+                  type="text"
+                  required
+                  value={newBarberName}
+                  onChange={(e) => setNewBarberName(e.target.value)}
+                  placeholder="Ex: Barbearia Corte Fino"
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-300 mb-1">E-mail do Barbeiro</label>
+                <input
+                  type="email"
+                  required
+                  value={newBarberEmail}
+                  onChange={(e) => setNewBarberEmail(e.target.value)}
+                  placeholder="barbeiro@email.com"
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-zinc-300 mb-1">WhatsApp</label>
+                  <input
+                    type="tel"
+                    value={newBarberPhone}
+                    onChange={(e) => setNewBarberPhone(e.target.value)}
+                    placeholder="(11) 99999-9999"
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-300 mb-1">Senha</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newBarberPassword}
+                    onChange={(e) => setNewBarberPassword(e.target.value)}
+                    placeholder="Mínimo 6 dígitos"
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-zinc-300 mb-1">Acesso Inicial</label>
+                <select
+                  value={newBarberPlan}
+                  onChange={(e) =>
+                    setNewBarberPlan(e.target.value as 'trial' | 'active_30d')
+                  }
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="trial">Teste Grátis ({trialDays || 3} dias)</option>
+                  <option value="active_30d">Ativo por 30 Dias (Pago)</option>
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busyKey === 'create_barber'}
+                className="w-full rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold py-2.5 text-xs cursor-pointer disabled:opacity-50"
+              >
+                {busyKey === 'create_barber' ? 'Cadastrando...' : 'Criar Conta da Barbearia'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Inspeção Ao Vivo de Conta Específica */}
+      {inspectTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-2xl bg-zinc-900 border border-emerald-500/40 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                  <Radio className="w-3 h-3 animate-pulse" />
+                  MONITORAMENTO AO VIVO
+                </span>
+                <h3 className="text-base font-bold text-zinc-100 mt-1">
+                  {inspectTarget.display_name || inspectTarget.email}
+                </h3>
+                <p className="text-xs text-zinc-400">{inspectTarget.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectTarget(null)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {inspectLoading && !inspectData ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                Carregando painel ao vivo da conta...
+              </div>
+            ) : inspectData ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3">
+                    <p className="text-[11px] text-zinc-400">Agendamentos</p>
+                    <p className="text-lg font-bold text-amber-400">
+                      {inspectData.appointments.length}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3">
+                    <p className="text-[11px] text-zinc-400">Serviços</p>
+                    <p className="text-lg font-bold text-emerald-400">
+                      {inspectData.services.length}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3">
+                    <p className="text-[11px] text-zinc-400">Slug Público</p>
+                    <p className="text-xs font-mono text-zinc-200 truncate mt-1">
+                      /agendar/{inspectData.profile.slug}
+                    </p>
                   </div>
                 </div>
 
-                {!u.is_admin && (
-                  <div className="grid grid-cols-3 gap-1.5 pt-1">
-                    <button
-                      type="button"
-                      disabled={Boolean(busyKey)}
-                      onClick={() =>
-                        runAction('grant_trial', u.email, Number(trialDays) || 3)
-                      }
-                      className="flex items-center justify-center gap-1 rounded-xl bg-amber-500/15 border border-amber-500/30 py-2 text-[11px] font-bold text-amber-400 hover:bg-amber-500/25 transition disabled:opacity-50 cursor-pointer"
-                    >
-                      <Gift className="h-3 w-3" />
-                      Teste {trialDays || 3}d
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={Boolean(busyKey)}
-                      onClick={() => runAction('activate', u.email)}
-                      className="flex items-center justify-center gap-1 rounded-xl bg-emerald-500/15 border border-emerald-500/30 py-2 text-[11px] font-bold text-emerald-400 hover:bg-emerald-500/25 transition disabled:opacity-50 cursor-pointer"
-                    >
-                      <CheckCircle2 className="h-3 w-3" />
-                      Liberar 30d
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={Boolean(busyKey)}
-                      onClick={() => runAction('revoke', u.email)}
-                      className="flex items-center justify-center gap-1 rounded-xl bg-red-500/15 border border-red-500/30 py-2 text-[11px] font-bold text-red-400 hover:bg-red-500/25 transition disabled:opacity-50 cursor-pointer"
-                    >
-                      <Ban className="h-3 w-3" />
-                      Bloquear
-                    </button>
-                  </div>
-                )}
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-zinc-300">
+                    Agendamentos da Barbearia (Atualiza a cada 5s)
+                  </p>
+                  {inspectData.appointments.length === 0 ? (
+                    <p className="text-xs text-zinc-500 py-4 text-center rounded-xl bg-zinc-950 border border-zinc-800">
+                      Nenhum agendamento registrado nesta conta.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                      {inspectData.appointments.map((apt) => (
+                        <div
+                          key={apt.id}
+                          className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <p className="font-semibold text-zinc-100">
+                              {apt.client_name} •{' '}
+                              <span className="text-amber-300">
+                                {formatAppointmentDayBR(apt.appointment_date)} às {apt.start_time}
+                              </span>
+                            </p>
+                            <p className="text-[11px] text-zinc-400">
+                              {apt.service?.name || 'Serviço'} {apt.client_phone ? `• ${apt.client_phone}` : ''}
+                            </p>
+                          </div>
+                          <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-semibold text-zinc-300">
+                            {apt.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-            );
-          })}
+            ) : null}
+          </div>
         </div>
       )}
 
@@ -833,7 +1976,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-zinc-100">
-                    Excluir Barbearia do Banco
+                    {deleteTarget.role === 'admin'
+                      ? 'Excluir Parceiro Admin'
+                      : 'Excluir Barbearia do Banco'}
                   </h3>
                   <p className="text-xs text-zinc-400">
                     Esta ação é permanente e não pode ser desfeita.
@@ -851,11 +1996,13 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
 
             <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-xs space-y-1">
               <p className="font-bold text-zinc-100">
-                {deleteTarget.display_name || 'Barbearia'}
+                {deleteTarget.display_name || 'Conta'}
               </p>
               <p className="text-zinc-400">{deleteTarget.email}</p>
               <p className="text-red-300/90 pt-1">
-                Todos os agendamentos, serviços, clientes, horários e assinatura vinculados serão removidos.
+                {deleteTarget.role === 'admin'
+                  ? 'A conta Admin será removida e os barbeiros da carteira dela serão transferidos para o Master sem interrupção.'
+                  : 'Todos os agendamentos, serviços, clientes, horários e assinatura vinculados serão removidos.'}
               </p>
             </div>
 
@@ -871,14 +2018,23 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
               <button
                 type="button"
                 disabled={Boolean(busyKey)}
-                onClick={() => runAction('delete', deleteTarget.email)}
+                onClick={() => {
+                  if (deleteTarget.role === 'admin') {
+                    void postAdminApi(
+                      { action: 'delete_admin', userId: deleteTarget.user_id },
+                      `delete_admin:${deleteTarget.user_id}`
+                    ).then(() => {
+                      setFeedback(`Parceiro ${deleteTarget.email} excluído.`);
+                      setDeleteTarget(null);
+                      return loadUsers();
+                    });
+                  } else {
+                    void runBarberAction('delete', deleteTarget.email);
+                  }
+                }}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-500 hover:bg-red-400 disabled:opacity-50 text-white font-bold py-2.5 text-xs cursor-pointer"
               >
-                {busyKey === `delete:${deleteTarget.email.toLowerCase()}` ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Trash2 className="w-4 h-4" />
-                )}
+                <Trash2 className="w-4 h-4" />
                 Confirmar Exclusão
               </button>
             </div>

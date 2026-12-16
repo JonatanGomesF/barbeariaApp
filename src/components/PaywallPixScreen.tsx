@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   CheckCircle2,
@@ -23,6 +24,9 @@ interface PaywallPixScreenProps {
   accessToken: string;
   userEmail: string;
   subscription: UserSubscription | null;
+  expectedPriceBrl?: number;
+  collectorName?: string;
+  adminMpConnected?: boolean;
   canReturnToTrial?: boolean;
   onReturnToTrial?: () => void;
   onPaymentConfirmed: () => void;
@@ -37,6 +41,9 @@ export const PaywallPixScreen: React.FC<PaywallPixScreenProps> = ({
   accessToken,
   userEmail,
   subscription,
+  expectedPriceBrl,
+  collectorName,
+  adminMpConnected = true,
   canReturnToTrial = false,
   onReturnToTrial,
   onPaymentConfirmed,
@@ -54,6 +61,9 @@ export const PaywallPixScreen: React.FC<PaywallPixScreenProps> = ({
   const [qrCodeBase64, setQrCodeBase64] = useState<string>(
     canReusePendingQr ? subscription?.mp_qr_code_base64 || '' : ''
   );
+  const [displayPrice, setDisplayPrice] = useState<number>(
+    expectedPriceBrl || ACCESS_PRICE_BRL
+  );
   const [creating, setCreating] = useState(false);
   const [checking, setChecking] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -69,6 +79,9 @@ export const PaywallPixScreen: React.FC<PaywallPixScreenProps> = ({
       if (res.alreadyActive) {
         onPaymentConfirmed();
         return;
+      }
+      if (res.amount) {
+        setDisplayPrice(res.amount);
       }
       setPaymentId(res.paymentId || '');
       setQrCode(res.qrCode || '');
@@ -189,18 +202,34 @@ export const PaywallPixScreen: React.FC<PaywallPixScreenProps> = ({
               <p className="text-xs text-zinc-300">
                 Ciclo de 30 dias • Liberação automática
               </p>
+              {collectorName && (
+                <p className="text-[10px] text-zinc-400 mt-0.5">
+                  Recebedor: {collectorName}
+                </p>
+              )}
             </div>
             <p className="text-xl font-black tabular-nums text-zinc-100">
-              {formatBRL(ACCESS_PRICE_BRL)}
+              {formatBRL(displayPrice)}
             </p>
           </div>
+
+          {!adminMpConnected && (
+            <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-3.5 flex items-start gap-2.5 text-xs text-amber-200">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                O consultor/parceiro responsável pela sua conta ainda não conectou a conta
+                Mercado Pago para recebimentos. Solicite ao seu consultor a ativação do
+                recebimento no Painel Admin.
+              </span>
+            </div>
+          )}
 
           {!qrCode ? (
             <button
               type="button"
-              disabled={creating}
+              disabled={creating || !adminMpConnected}
               onClick={handleGeneratePix}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 hover:bg-emerald-400 py-3.5 text-xs font-bold text-zinc-950 shadow-lg shadow-emerald-500/15 transition disabled:opacity-60 cursor-pointer"
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 hover:bg-emerald-400 py-3.5 text-xs font-bold text-zinc-950 shadow-lg shadow-emerald-500/15 transition disabled:opacity-50 cursor-pointer"
             >
               {creating ? (
                 <>
@@ -210,7 +239,7 @@ export const PaywallPixScreen: React.FC<PaywallPixScreenProps> = ({
               ) : (
                 <>
                   <QrCode className="h-4 w-4" />
-                  <span>Gerar Pix de {formatBRL(ACCESS_PRICE_BRL)}</span>
+                  <span>Gerar Pix de {formatBRL(displayPrice)}</span>
                 </>
               )}
             </button>

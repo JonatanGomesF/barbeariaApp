@@ -1,8 +1,15 @@
-export type UserRole = 'barber' | 'admin';
+export type UserRole = 'master' | 'admin' | 'barber';
 
 export type SubscriptionStatus = 'trial' | 'active' | 'expired';
 
 export type AppointmentStatus = 'scheduled' | 'completed' | 'canceled';
+
+export interface PlatformSettings {
+  id: string;
+  split_fee_amount: number;
+  master_subscription_price: number;
+  updated_at?: string;
+}
 
 export interface UserSubscription {
   id: string;
@@ -13,6 +20,9 @@ export interface UserSubscription {
   paid_at: string | null;
   subscription_expires_at?: string | null;
   amount_paid: number | null;
+  collector_admin_id?: string | null;
+  is_split_payment?: boolean;
+  split_fee_amount?: number;
   mp_payment_id: string | null;
   mp_qr_code: string | null;
   mp_qr_code_base64: string | null;
@@ -28,6 +38,13 @@ export interface Profile {
   slug: string;
   phone: string;
   role: UserRole;
+  parent_admin_id?: string | null;
+  referral_code?: string | null;
+  is_suspended?: boolean;
+  mp_connected?: boolean;
+  mp_user_id?: string | null;
+  mp_token_expires_at?: string | null;
+  barber_subscription_price?: number;
   default_slot_minutes: number;
   created_at: string;
 }

@@ -1,6 +1,6 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { notifyBarberAboutPublicBooking } from '../utils/notifications';
-import { isAdminEmail } from './subscriptionService';
+import { isMasterEmail } from './subscriptionService';
 import type {
   Appointment,
   AppointmentStatus,
@@ -85,28 +85,38 @@ export async function ensureProfileAndSeed(
   metadata?: { barbershop_name?: string; phone?: string }
 ): Promise<Profile> {
   const [{ data: existingProfile }, { data: existingSub }] = await Promise.all([
-    supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
+    supabase
+      .from('profiles')
+      .select(
+        'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, default_slot_minutes, created_at'
+      )
+      .eq('id', userId)
+      .maybeSingle(),
     supabase.from('subscriptions').select('id').eq('user_id', userId).maybeSingle(),
   ]);
 
-  const isAdmin = isAdminEmail(email);
+  const isMaster = isMasterEmail(email);
 
   if (!existingSub) {
     await supabase.from('subscriptions').insert({
       user_id: userId,
       email,
-      status: 'trial',
-      trial_ends_at: new Date(Date.now() + 3 * 86400_000).toISOString(),
+      status: isMaster ? 'active' : 'trial',
+      trial_ends_at: isMaster
+        ? new Date(Date.now() + 100 * 365 * 86400_000).toISOString()
+        : new Date(Date.now() + 3 * 86400_000).toISOString(),
     });
   }
 
   if (existingProfile) {
-    if (isAdmin && existingProfile.role !== 'admin') {
+    if (isMaster && existingProfile.role !== 'master') {
       const { data: promoted } = await supabase
         .from('profiles')
-        .update({ role: 'admin' })
+        .update({ role: 'master', is_suspended: false })
         .eq('id', userId)
-        .select()
+        .select(
+          'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, default_slot_minutes, created_at'
+        )
         .single();
       if (promoted) return promoted as Profile;
     }
@@ -126,10 +136,15 @@ export async function ensureProfileAndSeed(
       barbershop_name: shopName,
       slug,
       phone: metadata?.phone || '',
-      role: isAdmin ? 'admin' : 'barber',
+      role: isMaster ? 'master' : 'barber',
+      referral_code: isMaster
+        ? 'MASTER'
+        : userId.replace(/-/g, '').slice(0, 8).toUpperCase(),
       default_slot_minutes: 30,
     })
-    .select()
+    .select(
+      'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, default_slot_minutes, created_at'
+    )
     .single();
 
   if (profileError || !createdProfile) {
