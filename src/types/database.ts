@@ -45,6 +45,8 @@ export interface Profile {
   mp_user_id?: string | null;
   mp_token_expires_at?: string | null;
   barber_subscription_price?: number;
+  split_fee_amount?: number;
+  custom_subscription_price?: number | null;
   default_slot_minutes: number;
   created_at: string;
 }

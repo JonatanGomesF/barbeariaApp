@@ -51,6 +51,7 @@ export interface AdminUserRecord {
   mp_connected?: boolean;
   mp_user_id?: string | null;
   barber_subscription_price?: number;
+  custom_subscription_price?: number | null;
   barbers_count?: number;
   active_barbers_count?: number;
   status: 'active' | 'trial' | 'expired';
@@ -210,10 +211,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<AdminUserRecord | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
 
-  // Preço do Admin / Settings do Master
+  // Preço do Admin / Settings do Master / Drafts individuais por card
   const [myPriceInput, setMyPriceInput] = useState('49.90');
   const [splitFeeInput, setSplitFeeInput] = useState('15.00');
   const [masterPriceInput, setMasterPriceInput] = useState('49.90');
+  const [adminSplitDrafts, setAdminSplitDrafts] = useState<Record<string, string>>({});
+  const [barberPriceDrafts, setBarberPriceDrafts] = useState<Record<string, string>>({});
 
   // Modal Criar/Editar Revendedor Admin (Master)
   const [adminModalOpen, setAdminModalOpen] = useState(false);
@@ -311,6 +314,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
       if (payload.callerProfile?.barber_subscription_price !== undefined) {
         setMyPriceInput(String(payload.callerProfile.barber_subscription_price));
       }
+      setAdminSplitDrafts({});
+      setBarberPriceDrafts({});
     },
     [guaranteedMaster, userEmail]
   );
@@ -604,15 +609,48 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleSaveMyPrice = async (e: React.FormEvent) => {
     e.preventDefault();
+    const numericPrice = Number(myPriceInput);
+    if (!Number.isFinite(numericPrice) || numericPrice < minAllowedPrice) {
+      setError(
+        `O valor padrão deve ser de pelo menos ${formatBRL(
+          minAllowedPrice
+        )} (seu repasse Master de ${formatBRL(mySplitFee)} + R$ 5,00).`
+      );
+      return;
+    }
     try {
       await postAdminApi(
         {
           action: 'update_my_price',
-          barber_subscription_price: Number(myPriceInput),
+          barber_subscription_price: numericPrice,
         },
         'update_my_price'
       );
-      setFeedback('Valor da assinatura atualizado com sucesso!');
+      setFeedback('Valor padrão da assinatura atualizado com sucesso!');
+      await loadUsers();
+    } catch {
+      // Erro já exibido
+    }
+  };
+
+  const handleSaveMasterDirectPrice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const numericMasterPrice = Number(masterPriceInput);
+    if (!Number.isFinite(numericMasterPrice) || numericMasterPrice < 1) {
+      setError('Informe um valor válido (>= R$ 1,00) para a venda direta do Master.');
+      return;
+    }
+    try {
+      await postAdminApi(
+        {
+          action: 'update_platform_settings',
+          master_subscription_price: numericMasterPrice,
+        },
+        'update_master_price'
+      );
+      setFeedback(
+        `Valor do Pix para venda direta do Master salvo: ${formatBRL(numericMasterPrice)}!`
+      );
       await loadUsers();
     } catch {
       // Erro já exibido
@@ -631,6 +669,96 @@ export const AdminView: React.FC<AdminViewProps> = ({
         'update_platform_settings'
       );
       setFeedback('Configurações globais de Split e preço direto salvas!');
+      await loadUsers();
+    } catch {
+      // Erro já exibido
+    }
+  };
+
+  const handleSaveAdminSplit = async (adm: AdminUserRecord) => {
+    const rawVal =
+      adminSplitDrafts[adm.user_id] ??
+      String(adm.split_fee_amount ?? platformSettings.split_fee_amount ?? 15);
+    const nextSplit = Number(rawVal);
+    if (!Number.isFinite(nextSplit) || nextSplit < 0) {
+      setError('Informe um valor de repasse válido (>= R$ 0,00).');
+      return;
+    }
+    try {
+      await postAdminApi(
+        {
+          action: 'update_admin_split',
+          userId: adm.user_id,
+          split_fee_amount: nextSplit,
+        },
+        `split:${adm.user_id}`
+      );
+      setFeedback(`Repasse Master de ${adm.email} atualizado para ${formatBRL(nextSplit)}!`);
+      await loadUsers();
+    } catch {
+      // Erro já exibido
+    }
+  };
+
+  const handleSaveBarberPrice = async (
+    barber: AdminUserRecord,
+    resetToDefault = false
+  ) => {
+    if (resetToDefault) {
+      try {
+        await postAdminApi(
+          {
+            action: 'update_barber_price',
+            userId: barber.user_id,
+            custom_subscription_price: null,
+          },
+          `barber_price:${barber.user_id}`
+        );
+        setFeedback(`${barber.email} voltou a usar o valor padrão do plano.`);
+        await loadUsers();
+      } catch {
+        // Erro já exibido
+      }
+      return;
+    }
+
+    const parentAdminPrice = admins.find(
+      (a) => a.user_id === barber.parent_admin_id
+    )?.barber_subscription_price;
+    const inheritedDefault = isMaster
+      ? Number(parentAdminPrice ?? platformSettings.master_subscription_price)
+      : Number(callerProfile?.barber_subscription_price || 49.9);
+    const rawVal =
+      barberPriceDrafts[barber.user_id] ??
+      String(barber.custom_subscription_price ?? inheritedDefault);
+    const nextPrice = Number(rawVal);
+
+    if (!Number.isFinite(nextPrice) || nextPrice < 1) {
+      setError('Informe um valor mensal válido (>= R$ 1,00).');
+      return;
+    }
+
+    if (!isMaster && nextPrice <= mySplitFee) {
+      setError(
+        `O valor mensal deste barbeiro (${formatBRL(
+          nextPrice
+        )}) precisa ser maior que o seu repasse Master de ${formatBRL(mySplitFee)}.`
+      );
+      return;
+    }
+
+    try {
+      await postAdminApi(
+        {
+          action: 'update_barber_price',
+          userId: barber.user_id,
+          custom_subscription_price: nextPrice,
+        },
+        `barber_price:${barber.user_id}`
+      );
+      setFeedback(
+        `Valor Pix mensal de ${barber.email} atualizado para ${formatBRL(nextPrice)}!`
+      );
       await loadUsers();
     } catch {
       // Erro já exibido
@@ -761,7 +889,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const isMaster =
     guaranteedMaster || callerRole === 'master' || isMasterEmail(callerProfile?.email);
   const myReferralCode = callerProfile?.referral_code || (isMaster ? 'MASTER' : '');
-  const minAllowedPrice = Math.max(25, platformSettings.split_fee_amount + 5);
+  const mySplitFee =
+    callerProfile?.split_fee_amount !== undefined &&
+    callerProfile?.split_fee_amount !== null
+      ? Number(callerProfile.split_fee_amount)
+      : platformSettings.split_fee_amount;
+  const minAllowedPrice = Number((mySplitFee + 5).toFixed(2));
 
   if (!isMaster && (!roleLoaded || callerRole === null)) {
     return (
@@ -1028,9 +1161,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   As mensalidades pagas pelos seus barbeiros caem direto na sua conta Mercado Pago,
                   já descontando automaticamente{' '}
                   <strong className="text-amber-300">
-                    {formatBRL(platformSettings.split_fee_amount)}
+                    {formatBRL(mySplitFee)}
                   </strong>{' '}
-                  de repasse da plataforma.
+                  de repasse da plataforma Master.
                 </p>
               </div>
             </div>
@@ -1121,13 +1254,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   Salvar Valor
                 </button>
               </div>
-              <p className="text-[11px] text-zinc-400">
-                Mínimo {formatBRL(minAllowedPrice)} • Líquido por venda:{' '}
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                Lembrando: deste valor cobrado,{' '}
+                <strong className="text-amber-300">{formatBRL(mySplitFee)}</strong> são
+                repassados automaticamente para a plataforma Master e o restante (
                 <strong className="text-emerald-400">
-                  {formatBRL(
-                    Math.max(0, (Number(myPriceInput) || 0) - platformSettings.split_fee_amount)
-                  )}
+                  {formatBRL(Math.max(0, (Number(myPriceInput) || 0) - mySplitFee))}
                 </strong>
+                ) cai líquido na sua conta Mercado Pago. Mínimo exigido:{' '}
+                <strong>{formatBRL(minAllowedPrice)}</strong>.
               </p>
             </form>
           </div>
@@ -1157,7 +1292,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </p>
           </div>
           <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3.5">
-            <p className="text-[11px] text-emerald-400">Receita Split ({formatBRL(platformSettings.split_fee_amount)}/ativ.)</p>
+            <p className="text-[11px] text-emerald-400">Receita Split (por Admin)</p>
             <p className="text-xl font-black text-emerald-400 mt-1">
               {formatBRL(metrics.estimatedSplitRevenue ?? 0)}
             </p>
@@ -1190,6 +1325,53 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </p>
           </div>
         </section>
+      )}
+
+      {/* CAMPO GLOBAL DE PREÇO DIRETO NO TOPO DO PAINEL MASTER */}
+      {isMaster && (
+        <form
+          onSubmit={handleSaveMasterDirectPrice}
+          className="rounded-2xl bg-zinc-900/90 border border-amber-500/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <label
+              htmlFor="master-direct-pix-price-top"
+              className="block text-xs sm:text-sm font-bold text-zinc-100"
+            >
+              Valor do pix a ser recebido venda master:
+            </label>
+            <p className="text-[11px] text-zinc-400 mt-0.5">
+              Valor padrão cobrado nas vendas diretas do Master (100% via{' '}
+              <code>MP_MASTER_ACCESS_TOKEN</code>).
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="relative w-32">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-zinc-400">
+                R$
+              </span>
+              <input
+                id="master-direct-pix-price-top"
+                type="number"
+                step="0.10"
+                min="1"
+                required
+                value={masterPriceInput}
+                onChange={(e) => setMasterPriceInput(e.target.value)}
+                className="w-full rounded-xl border border-zinc-700 bg-zinc-950 pl-9 pr-3 py-2 text-sm font-bold text-amber-400 focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busyKey === 'update_master_price'}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-4 py-2 text-xs cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Salvar
+            </button>
+          </div>
+        </form>
       )}
 
       {/* NAVEGAÇÃO DO PAINEL MASTER */}
@@ -1264,7 +1446,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <form onSubmit={handleSavePlatformSettings} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-zinc-300 mb-1">
-                Split por mensalidade de Admin (R$)
+                Split padrão inicial por mensalidade de Admin (R$)
               </label>
               <input
                 type="number"
@@ -1276,13 +1458,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm font-bold text-emerald-400 focus:border-emerald-500 focus:outline-none"
               />
               <p className="text-[11px] text-zinc-500 mt-1">
-                Padrão: R$ 15,00 depositados direto na conta Mercado Pago do Master.
+                Valor padrão caso um Admin ainda não tenha taxa individual definida na aba Revendedores / Admins.
               </p>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-zinc-300 mb-1">
-                Valor da Assinatura Direta do Master (R$)
+                Valor do pix a ser recebido venda master:
               </label>
               <input
                 type="number"
@@ -1383,7 +1565,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
                       <p className="text-xs text-zinc-400">
                         {adm.email} • Código: <strong className="text-amber-300">{adm.referral_code}</strong> •
-                        Mensalidade: <strong className="text-emerald-300">{formatBRL(adm.barber_subscription_price || 49.9)}</strong>
+                        Mensalidade padrão: <strong className="text-emerald-300">{formatBRL(adm.barber_subscription_price || 49.9)}</strong> •
+                        Repasse Master:{' '}
+                        <strong className="text-amber-300">
+                          {formatBRL(adm.split_fee_amount ?? platformSettings.split_fee_amount ?? 15)}
+                        </strong>
                       </p>
                       <p className="text-[11px] text-zinc-400">
                         Carteira: <strong className="text-zinc-200">{adm.barbers_count ?? 0}</strong> barbearias ({adm.active_barbers_count ?? 0} pagas)
@@ -1465,6 +1651,40 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         title="Excluir Admin"
                       >
                         <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Taxa individual de Split (application_fee) deste Admin */}
+                  <div className="pt-2 border-t border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-zinc-300">
+                      Repasse Master por venda deste Admin (R$)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        step="0.50"
+                        min="0"
+                        value={
+                          adminSplitDrafts[adm.user_id] ??
+                          String(adm.split_fee_amount ?? platformSettings.split_fee_amount ?? 15)
+                        }
+                        onChange={(e) =>
+                          setAdminSplitDrafts((prev) => ({
+                            ...prev,
+                            [adm.user_id]: e.target.value,
+                          }))
+                        }
+                        className="w-28 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-bold text-amber-300 focus:border-amber-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyKey === `split:${adm.user_id}`}
+                        onClick={() => void handleSaveAdminSplit(adm)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-3 py-1.5 text-[11px] cursor-pointer disabled:opacity-50"
+                      >
+                        <Save className="w-3 h-3" />
+                        Salvar Taxa
                       </button>
                     </div>
                   </div>
@@ -1758,6 +1978,71 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         Bloquear
                       </button>
                     </div>
+
+                    {u.role === 'barber' && (
+                      <div className="pt-2 border-t border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-zinc-300">
+                            {isMaster
+                              ? 'Valor Pix deste cliente (R$)'
+                              : 'Valor mensal Pix deste barbeiro (R$)'}
+                          </span>
+                          {u.custom_subscription_price !== null &&
+                            u.custom_subscription_price !== undefined && (
+                              <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                                Personalizado: {formatBRL(u.custom_subscription_price)}
+                              </span>
+                            )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            step="0.10"
+                            min={isMaster ? 1 : Number((mySplitFee + 0.01).toFixed(2))}
+                            value={
+                              barberPriceDrafts[u.user_id] ??
+                              String(
+                                u.custom_subscription_price ??
+                                  (isMaster
+                                    ? admins.find((a) => a.user_id === u.parent_admin_id)
+                                        ?.barber_subscription_price ??
+                                      platformSettings.master_subscription_price
+                                    : callerProfile?.barber_subscription_price ?? 49.9)
+                              )
+                            }
+                            onChange={(e) =>
+                              setBarberPriceDrafts((prev) => ({
+                                ...prev,
+                                [u.user_id]: e.target.value,
+                              }))
+                            }
+                            className="w-24 rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-bold text-emerald-300 focus:border-emerald-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={busyKey === `barber_price:${u.user_id}`}
+                            onClick={() => void handleSaveBarberPrice(u)}
+                            className="inline-flex items-center gap-1 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold px-3 py-1.5 text-[11px] cursor-pointer disabled:opacity-50"
+                          >
+                            <Save className="w-3 h-3" />
+                            {isMaster ? 'Salvar' : 'Salvar Valor'}
+                          </button>
+                          {u.custom_subscription_price !== null &&
+                            u.custom_subscription_price !== undefined && (
+                              <button
+                                type="button"
+                                disabled={busyKey === `barber_price:${u.user_id}`}
+                                onClick={() => void handleSaveBarberPrice(u, true)}
+                                title="Voltar ao valor padrão do plano"
+                                className="rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-2.5 py-1.5 text-[10px] font-semibold cursor-pointer"
+                              >
+                                Padrão
+                              </button>
+                            )}
+                        </div>
+                      </div>
+                    )}
 
                     {isMaster && !isMasterEmail(u.email) && u.role !== 'master' && (
                       <div className="pt-1">

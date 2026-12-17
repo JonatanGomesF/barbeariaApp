@@ -50,7 +50,7 @@ export default async function handler(
     const { data: callerProfileRaw } = await supabaseAdmin
       .from('profiles')
       .select(
-        'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, created_at'
+        'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, split_fee_amount, custom_subscription_price, created_at'
       )
       .eq('id', caller.id)
       .maybeSingle();
@@ -243,7 +243,7 @@ export default async function handler(
         supabaseAdmin
           .from('profiles')
           .select(
-            'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, created_at'
+            'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, split_fee_amount, custom_subscription_price, created_at'
           ),
       ]);
 
@@ -327,6 +327,11 @@ export default async function handler(
             prof?.barber_subscription_price !== undefined
               ? Number(prof.barber_subscription_price)
               : DEFAULT_SUBSCRIPTION_PRICE_BRL,
+          custom_subscription_price:
+            prof?.custom_subscription_price !== undefined &&
+            prof?.custom_subscription_price !== null
+              ? Number(prof.custom_subscription_price)
+              : null,
           status: (isMasterUser
             ? 'active'
             : (sub?.status as string | undefined) || 'expired') as
@@ -343,7 +348,13 @@ export default async function handler(
               : null,
           is_split_payment: Boolean(sub?.is_split_payment),
           split_fee_amount:
-            sub?.split_fee_amount !== undefined ? Number(sub.split_fee_amount) : 0,
+            role === 'admin'
+              ? prof?.split_fee_amount !== undefined && prof?.split_fee_amount !== null
+                ? Number(prof.split_fee_amount)
+                : platformSettings.split_fee_amount
+              : sub?.split_fee_amount !== undefined
+                ? Number(sub.split_fee_amount)
+                : 0,
         };
       });
 
@@ -383,6 +394,14 @@ export default async function handler(
           isSubActiveNow(subMap.get(b.user_id))
         ).length;
 
+        const estimatedSplitRevenue = admins.reduce(
+          (acc, adm) =>
+            acc +
+            (adm.active_barbers_count ?? 0) *
+              Number(adm.split_fee_amount ?? platformSettings.split_fee_amount),
+          0
+        );
+
         const allNonMasterUsers = allRecords
           .filter((r) => r.role !== 'master' && !isMasterEmail(r.email))
           .sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -403,8 +422,7 @@ export default async function handler(
             partnerBarbers: partnerBarbers.length,
             activeDirectCount,
             activePartnerCount,
-            estimatedSplitRevenue:
-              activePartnerCount * platformSettings.split_fee_amount,
+            estimatedSplitRevenue: Number(estimatedSplitRevenue.toFixed(2)),
             estimatedDirectRevenue:
               activeDirectCount * platformSettings.master_subscription_price,
           },
@@ -413,13 +431,22 @@ export default async function handler(
 
       // Escopo isolado do Parceiro Admin (apenas sua carteira)
       const myBarbers = barbersAll.filter((b) => b.parent_admin_id === caller.id);
-      const myActiveCount = myBarbers.filter((b) =>
+      const myActiveBarbers = myBarbers.filter((b) =>
         isSubActiveNow(subMap.get(b.user_id))
-      ).length;
+      );
       const myPrice =
         callerProfileRaw?.barber_subscription_price !== undefined
           ? Number(callerProfileRaw.barber_subscription_price)
           : DEFAULT_SUBSCRIPTION_PRICE_BRL;
+      const mySplitFee =
+        callerProfileRaw?.split_fee_amount !== undefined &&
+        callerProfileRaw?.split_fee_amount !== null
+          ? Number(callerProfileRaw.split_fee_amount)
+          : platformSettings.split_fee_amount;
+      const estimatedMonthlyNetRevenue = myActiveBarbers.reduce((acc, b) => {
+        const barberCharge = Number(b.custom_subscription_price || myPrice);
+        return acc + Math.max(0, barberCharge - mySplitFee);
+      }, 0);
 
       return sendJson(res, 200, {
         callerRole: 'admin',
@@ -430,13 +457,10 @@ export default async function handler(
         users: myBarbers,
         metrics: {
           totalBarbers: myBarbers.length,
-          activeBarbers: myActiveCount,
-          estimatedNetPerSale: Math.max(
-            0,
-            myPrice - platformSettings.split_fee_amount
-          ),
-          estimatedMonthlyNetRevenue:
-            myActiveCount * Math.max(0, myPrice - platformSettings.split_fee_amount),
+          activeBarbers: myActiveBarbers.length,
+          mySplitFee,
+          estimatedNetPerSale: Math.max(0, myPrice - mySplitFee),
+          estimatedMonthlyNetRevenue: Number(estimatedMonthlyNetRevenue.toFixed(2)),
         },
       });
     }
@@ -448,14 +472,21 @@ export default async function handler(
       const body = await readJsonBody(req);
       const action = typeof body.action === 'string' ? body.action : '';
 
-      // 1) Configurações Globais de Split (somente Master)
+      // 1) Configurações Globais de Split e Preço Direto Master (somente Master)
       if (action === 'update_platform_settings') {
-        if (callerRole !== 'master') {
-          return sendJson(res, 403, { error: 'Apenas o Master pode alterar o Split global.' });
+        if (callerRole !== 'master' || !isMasterEmail(callerEmail)) {
+          return sendJson(res, 403, { error: 'Apenas o Master pode alterar as configurações globais.' });
         }
-        const splitFee = Math.max(0, Number(body.split_fee_amount));
-        const masterPrice = Math.max(1, Number(body.master_subscription_price));
-        if (!Number.isFinite(splitFee) || !Number.isFinite(masterPrice)) {
+        const splitFee =
+          body.split_fee_amount !== undefined
+            ? Math.max(0, Number(body.split_fee_amount))
+            : platformSettings.split_fee_amount;
+        const masterPrice =
+          body.master_subscription_price !== undefined
+            ? Math.max(1, Number(body.master_subscription_price))
+            : platformSettings.master_subscription_price;
+
+        if (!Number.isFinite(splitFee) || !Number.isFinite(masterPrice) || masterPrice < 1) {
           return sendJson(res, 400, { error: 'Valores inválidos.' });
         }
 
@@ -477,20 +508,20 @@ export default async function handler(
         return sendJson(res, 200, { ok: true, platformSettings: saved });
       }
 
-      // 2) Admin atualiza o próprio preço de mensalidade para seus barbeiros
+      // 2) Admin atualiza o próprio preço padrão de mensalidade para seus barbeiros
       if (action === 'update_my_price') {
-        const minPrice = Math.max(
-          MIN_ADMIN_SUBSCRIPTION_PRICE_BRL,
-          platformSettings.split_fee_amount + 5
-        );
+        const mySplitFee =
+          callerProfileRaw?.split_fee_amount !== undefined &&
+          callerProfileRaw?.split_fee_amount !== null
+            ? Number(callerProfileRaw.split_fee_amount)
+            : platformSettings.split_fee_amount;
+        const minPrice = Number((mySplitFee + 5).toFixed(2));
         const nextPrice = Number(body.barber_subscription_price);
         if (!Number.isFinite(nextPrice) || nextPrice < minPrice) {
           return sendJson(res, 400, {
             error: `O valor mínimo permitido é R$ ${minPrice.toFixed(
               2
-            )} para cobrir o repasse da plataforma (R$ ${platformSettings.split_fee_amount.toFixed(
-              2
-            )}).`,
+            )} (seu repasse Master é R$ ${mySplitFee.toFixed(2)} + R$ 5,00).`,
           });
         }
 
@@ -501,6 +532,98 @@ export default async function handler(
 
         if (upErr) return sendJson(res, 500, { error: upErr.message });
         return sendJson(res, 200, { ok: true, barber_subscription_price: nextPrice });
+      }
+
+      // 2.5) Master define taxa individual de Split (split_fee_amount) no card de um Admin
+      if (action === 'update_admin_split') {
+        if (callerRole !== 'master' || !isMasterEmail(callerEmail)) {
+          return sendJson(res, 403, {
+            error: 'Apenas o Master (jonatan.jc1919@gmail.com) pode alterar o repasse individual de um Admin.',
+          });
+        }
+
+        const targetUserId = typeof body.userId === 'string' ? body.userId.trim() : '';
+        const nextSplitFee = Number(body.split_fee_amount);
+        if (!targetUserId || !Number.isFinite(nextSplitFee) || nextSplitFee < 0) {
+          return sendJson(res, 400, { error: 'Informe um valor de taxa válido (>= R$ 0,00).' });
+        }
+
+        const { data: targetAdmin } = await supabaseAdmin
+          .from('profiles')
+          .select('id, email, role, barber_subscription_price')
+          .eq('id', targetUserId)
+          .maybeSingle();
+
+        if (!targetAdmin || targetAdmin.role !== 'admin') {
+          return sendJson(res, 404, { error: 'Parceiro Admin não encontrado.' });
+        }
+
+        const roundedSplit = Number(nextSplitFee.toFixed(2));
+        const { error: splitErr } = await supabaseAdmin
+          .from('profiles')
+          .update({ split_fee_amount: roundedSplit })
+          .eq('id', targetUserId);
+
+        if (splitErr) return sendJson(res, 500, { error: splitErr.message });
+        return sendJson(res, 200, { ok: true, split_fee_amount: roundedSplit });
+      }
+
+      // 2.6) Master ou Admin define valor mensal individual de um Barbeiro (custom_subscription_price)
+      if (action === 'update_barber_price') {
+        const targetUserId = typeof body.userId === 'string' ? body.userId.trim() : '';
+        if (!targetUserId) {
+          return sendJson(res, 400, { error: 'Usuário alvo não informado.' });
+        }
+
+        const { data: targetBarber } = await supabaseAdmin
+          .from('profiles')
+          .select('id, email, role, parent_admin_id')
+          .eq('id', targetUserId)
+          .maybeSingle();
+
+        if (!targetBarber || isMasterEmail(String(targetBarber.email)) || targetBarber.role === 'master') {
+          return sendJson(res, 404, { error: 'Barbearia alvo não encontrada.' });
+        }
+
+        if (callerRole === 'admin' && targetBarber.parent_admin_id !== caller.id) {
+          return sendJson(res, 403, {
+            error: 'Você só pode definir valores individuais para barbeiros da sua própria carteira.',
+          });
+        }
+
+        const rawPrice = body.custom_subscription_price;
+        let nextCustomPrice: number | null = null;
+
+        if (rawPrice !== null && rawPrice !== undefined && rawPrice !== '') {
+          const parsed = Number(rawPrice);
+          if (!Number.isFinite(parsed) || parsed < 1) {
+            return sendJson(res, 400, { error: 'Informe um valor mensal válido (>= R$ 1,00).' });
+          }
+
+          if (callerRole === 'admin') {
+            const mySplitFee =
+              callerProfileRaw?.split_fee_amount !== undefined &&
+              callerProfileRaw?.split_fee_amount !== null
+                ? Number(callerProfileRaw.split_fee_amount)
+                : platformSettings.split_fee_amount;
+            if (parsed <= mySplitFee) {
+              return sendJson(res, 400, {
+                error: `O valor deste barbeiro deve ser maior que seu repasse Master de R$ ${mySplitFee.toFixed(
+                  2
+                )}.`,
+              });
+            }
+          }
+          nextCustomPrice = Number(parsed.toFixed(2));
+        }
+
+        const { error: priceErr } = await supabaseAdmin
+          .from('profiles')
+          .update({ custom_subscription_price: nextCustomPrice })
+          .eq('id', targetUserId);
+
+        if (priceErr) return sendJson(res, 500, { error: priceErr.message });
+        return sendJson(res, 200, { ok: true, custom_subscription_price: nextCustomPrice });
       }
 
       // 3) Desconectar Mercado Pago (Admin ou Master)
@@ -752,11 +875,21 @@ export default async function handler(
             patch.phone = body.phone.trim();
           }
           if (body.barber_subscription_price !== undefined) {
+            const targetSplit =
+              body.split_fee_amount !== undefined
+                ? Math.max(0, Number(body.split_fee_amount))
+                : Number(targetProf.split_fee_amount ?? platformSettings.split_fee_amount);
             const p = Math.max(
-              MIN_ADMIN_SUBSCRIPTION_PRICE_BRL,
+              targetSplit + 5,
               Number(body.barber_subscription_price) || DEFAULT_SUBSCRIPTION_PRICE_BRL
             );
             patch.barber_subscription_price = Number(p.toFixed(2));
+          }
+          if (body.split_fee_amount !== undefined) {
+            const sf = Math.max(0, Number(body.split_fee_amount));
+            if (Number.isFinite(sf)) {
+              patch.split_fee_amount = Number(sf.toFixed(2));
+            }
           }
           if (body.role === 'admin' || body.role === 'barber') {
             patch.role = body.role;

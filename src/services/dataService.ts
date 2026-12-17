@@ -88,7 +88,7 @@ export async function ensureProfileAndSeed(
     supabase
       .from('profiles')
       .select(
-        'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, default_slot_minutes, created_at'
+        'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, split_fee_amount, custom_subscription_price, default_slot_minutes, created_at'
       )
       .eq('id', userId)
       .maybeSingle(),
@@ -115,7 +115,7 @@ export async function ensureProfileAndSeed(
         .update({ role: 'master', is_suspended: false })
         .eq('id', userId)
         .select(
-          'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, default_slot_minutes, created_at'
+          'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, split_fee_amount, custom_subscription_price, default_slot_minutes, created_at'
         )
         .single();
       if (promoted) return promoted as Profile;
@@ -143,7 +143,7 @@ export async function ensureProfileAndSeed(
       default_slot_minutes: 30,
     })
     .select(
-      'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, default_slot_minutes, created_at'
+      'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, mp_token_expires_at, barber_subscription_price, split_fee_amount, custom_subscription_price, default_slot_minutes, created_at'
     )
     .single();
 

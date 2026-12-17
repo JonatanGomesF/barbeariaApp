@@ -87,7 +87,7 @@ export async function fetchUserAccessStatus(
       : supabase
           .from('profiles')
           .select(
-            'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, barber_subscription_price, default_slot_minutes, created_at'
+            'id, email, barbershop_name, slug, phone, role, parent_admin_id, referral_code, is_suspended, mp_connected, mp_user_id, barber_subscription_price, split_fee_amount, custom_subscription_price, default_slot_minutes, created_at'
           )
           .eq('id', userId)
           .maybeSingle(),
@@ -127,20 +127,34 @@ export async function fetchUserAccessStatus(
   }
 
   // Resolve preço e recebedor para o barbeiro (Admin pai ou venda direta do Master)
-  let expectedPriceBrl = masterPrice;
+  const customPrice =
+    prof?.custom_subscription_price !== null &&
+    prof?.custom_subscription_price !== undefined &&
+    Number(prof.custom_subscription_price) > 0
+      ? Number(prof.custom_subscription_price)
+      : null;
+
+  let expectedPriceBrl = customPrice ?? masterPrice;
   let collectorName = 'BarberPro Oficial';
   let adminMpConnected = true;
 
   if (prof?.parent_admin_id) {
     const { data: parentProf } = await supabase
       .from('profiles')
-      .select('id, role, barbershop_name, mp_connected, barber_subscription_price')
+      .select(
+        'id, role, barbershop_name, mp_connected, barber_subscription_price, split_fee_amount'
+      )
       .eq('id', prof.parent_admin_id)
       .maybeSingle();
 
     if (parentProf && parentProf.role === 'admin') {
+      const adminSplit = Number(
+        parentProf.split_fee_amount ?? settingsRes.data?.split_fee_amount ?? 15
+      );
+      const basePrice =
+        customPrice ?? Number(parentProf.barber_subscription_price || masterPrice);
       expectedPriceBrl = Number(
-        parentProf.barber_subscription_price || masterPrice
+        (adminSplit > 0 ? Math.max(basePrice, adminSplit + 0.01) : basePrice).toFixed(2)
       );
       collectorName = String(parentProf.barbershop_name || 'Consultor Parceiro');
       adminMpConnected = Boolean(parentProf.mp_connected);

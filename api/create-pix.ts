@@ -41,7 +41,7 @@ export default async function handler(
       await Promise.all([
         supabaseAdmin
           .from('profiles')
-          .select('id, role, parent_admin_id')
+          .select('id, role, parent_admin_id, custom_subscription_price')
           .eq('id', user.id)
           .maybeSingle(),
         supabaseAdmin
@@ -60,10 +60,19 @@ export default async function handler(
       return sendJson(res, 200, { alreadyActive: true });
     }
 
-    // Determina o recebedor: Admin parceiro (com Split) ou Venda Direta do Master
+    // Determina o recebedor: Admin parceiro (com Split individual) ou Venda Direta do Master
+    const customPrice =
+      barberProfile?.custom_subscription_price !== null &&
+      barberProfile?.custom_subscription_price !== undefined &&
+      Number(barberProfile.custom_subscription_price) > 0
+        ? Number(barberProfile.custom_subscription_price)
+        : null;
+
     let collectorAdminId: string | null = null;
     let collectorName = 'Plataforma BarberPro';
-    let transactionAmount = platformSettings.master_subscription_price;
+    let transactionAmount = Number(
+      (customPrice ?? platformSettings.master_subscription_price).toFixed(2)
+    );
     let splitFeeAmount = 0;
     let isSplitPayment = false;
     let mpTokenToUse = mpMasterAccessToken;
@@ -71,7 +80,9 @@ export default async function handler(
     if (barberProfile?.parent_admin_id) {
       const { data: parentProfile } = await supabaseAdmin
         .from('profiles')
-        .select('id, role, barbershop_name, barber_subscription_price, mp_connected')
+        .select(
+          'id, role, barbershop_name, barber_subscription_price, split_fee_amount, mp_connected'
+        )
         .eq('id', barberProfile.parent_admin_id)
         .maybeSingle();
 
@@ -87,10 +98,20 @@ export default async function handler(
 
         collectorAdminId = parentProfile.id;
         collectorName = String(parentProfile.barbershop_name || 'Parceiro Autorizado');
-        const configuredPrice = Number(parentProfile.barber_subscription_price || 49.9);
-        splitFeeAmount = Number(platformSettings.split_fee_amount.toFixed(2));
+        const configuredDefaultPrice = Number(
+          parentProfile.barber_subscription_price || 49.9
+        );
+        const baseBarberPrice = customPrice ?? configuredDefaultPrice;
+        splitFeeAmount = Number(
+          Number(
+            parentProfile.split_fee_amount ?? platformSettings.split_fee_amount ?? 15
+          ).toFixed(2)
+        );
         transactionAmount = Number(
-          Math.max(configuredPrice, splitFeeAmount + 5).toFixed(2)
+          (splitFeeAmount > 0
+            ? Math.max(baseBarberPrice, splitFeeAmount + 0.01)
+            : baseBarberPrice
+          ).toFixed(2)
         );
         isSplitPayment = splitFeeAmount > 0;
         mpTokenToUse = adminToken;

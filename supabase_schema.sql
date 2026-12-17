@@ -20,6 +20,8 @@ create table if not exists public.profiles (
   mp_user_id text,
   mp_token_expires_at timestamptz,
   barber_subscription_price numeric(10, 2) not null default 49.90,
+  split_fee_amount numeric(10, 2) not null default 15.00,
+  custom_subscription_price numeric(10, 2),
   default_slot_minutes integer not null default 30 check (default_slot_minutes in (15, 20, 30, 45, 60)),
   created_at timestamptz not null default now()
 );
@@ -41,6 +43,8 @@ alter table public.profiles add column if not exists mp_connected boolean not nu
 alter table public.profiles add column if not exists mp_user_id text;
 alter table public.profiles add column if not exists mp_token_expires_at timestamptz;
 alter table public.profiles add column if not exists barber_subscription_price numeric(10, 2) not null default 49.90;
+alter table public.profiles add column if not exists split_fee_amount numeric(10, 2) not null default 15.00;
+alter table public.profiles add column if not exists custom_subscription_price numeric(10, 2);
 alter table public.profiles add column if not exists default_slot_minutes integer not null default 30;
 alter table public.profiles add column if not exists created_at timestamptz not null default now();
 alter table public.profiles add constraint profiles_role_check check (role in ('master', 'admin', 'barber'));
@@ -380,8 +384,16 @@ create policy "profiles_insert_own"
 drop policy if exists "profiles_update_own_or_admin" on public.profiles;
 create policy "profiles_update_own_or_admin"
   on public.profiles for update
-  using (auth.uid() = id or public.is_master())
-  with check (auth.uid() = id or public.is_master());
+  using (
+    auth.uid() = id
+    or public.is_master()
+    or (public.is_admin() and parent_admin_id = auth.uid())
+  )
+  with check (
+    auth.uid() = id
+    or public.is_master()
+    or (public.is_admin() and parent_admin_id = auth.uid())
+  );
 
 create or replace function public.protect_profile_role_changes()
 returns trigger
@@ -391,6 +403,7 @@ set search_path = public
 as $protect_role$
 declare
   jwt_role text;
+  parent_split numeric(10, 2);
 begin
   jwt_role := coalesce(current_setting('request.jwt.claim.role', true), '');
 
@@ -400,9 +413,30 @@ begin
     end if;
   elsif new.role = 'master' and lower(coalesce(new.email, '')) <> 'jonatan.jc1919@gmail.com' then
     raise exception 'A role master e exclusiva de jonatan.jc1919@gmail.com.';
-  elsif (new.role is distinct from old.role or new.is_suspended is distinct from old.is_suspended) then
-    if jwt_role <> 'service_role' and auth.uid() is not null and not public.is_master() then
-      raise exception 'Apenas o usuario Master (jonatan.jc1919@gmail.com) pode alterar roles de acesso.';
+  elsif jwt_role <> 'service_role' and auth.uid() is not null and not public.is_master() then
+    if (
+      new.role is distinct from old.role
+      or new.is_suspended is distinct from old.is_suspended
+      or new.parent_admin_id is distinct from old.parent_admin_id
+      or new.split_fee_amount is distinct from old.split_fee_amount
+    ) then
+      raise exception 'Apenas o usuario Master (jonatan.jc1919@gmail.com) pode alterar roles, suspensao ou taxa de split.';
+    end if;
+
+    if new.custom_subscription_price is distinct from old.custom_subscription_price then
+      if not (public.is_admin() and old.parent_admin_id = auth.uid() and old.role = 'barber') then
+        raise exception 'Apenas o Master ou o Admin responsavel pode definir valor personalizado para este barbeiro.';
+      end if;
+
+      if new.custom_subscription_price is not null then
+        select coalesce(p.split_fee_amount, 15.00) into parent_split
+        from public.profiles p
+        where p.id = auth.uid();
+
+        if new.custom_subscription_price <= coalesce(parent_split, 15.00) then
+          raise exception 'O valor mensal personalizado deve ser maior que o repasse Master (split_fee_amount).';
+        end if;
+      end if;
     end if;
   end if;
 
