@@ -568,6 +568,31 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  const handleToggleAdminRole = async (target: AdminUserRecord) => {
+    if (!isMaster) return;
+    const nextIsAdmin = target.role !== 'admin';
+    try {
+      const res = await postAdminApi(
+        {
+          action: 'toggle_admin_role',
+          userId: target.user_id,
+          email: target.email,
+          makeAdmin: nextIsAdmin,
+        },
+        `toggle_admin:${target.user_id}`
+      );
+      const savedRole = (res as { role?: string }).role;
+      if (savedRole === 'admin') {
+        setFeedback(`${target.email} agora é um Admin!`);
+      } else {
+        setFeedback(`${target.email} não é mais Admin (voltou para Barbeiro).`);
+      }
+      await loadUsers();
+    } catch {
+      // Erro já exibido
+    }
+  };
+
   const handleCopyReferralLink = async () => {
     const code = callerProfile?.referral_code || (callerRole === 'master' ? 'MASTER' : '');
     if (!code) return;
@@ -1733,6 +1758,44 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         Bloquear
                       </button>
                     </div>
+
+                    {isMaster && !isMasterEmail(u.email) && u.role !== 'master' && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={u.role === 'admin'}
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void handleToggleAdminRole(u)}
+                          className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+                            u.role === 'admin'
+                              ? 'bg-purple-500/20 border-purple-400/50 text-purple-200 hover:bg-purple-500/30'
+                              : 'bg-zinc-950/80 border-zinc-700/80 text-zinc-300 hover:border-purple-500/50 hover:text-zinc-100'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            {busyKey === `toggle_admin:${u.user_id}` ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-purple-300" />
+                            ) : (
+                              <Shield className="h-3.5 w-3.5 text-purple-300" />
+                            )}
+                            Transformar em admin
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className={`relative inline-flex h-5 w-8 shrink-0 items-center rounded-full transition-colors ${
+                              u.role === 'admin' ? 'bg-purple-500' : 'bg-zinc-700'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                u.role === 'admin' ? 'translate-x-4' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}

@@ -380,13 +380,51 @@ create policy "profiles_insert_own"
 drop policy if exists "profiles_update_own_or_admin" on public.profiles;
 create policy "profiles_update_own_or_admin"
   on public.profiles for update
-  using (auth.uid() = id or public.is_admin())
-  with check (auth.uid() = id or public.is_admin());
+  using (auth.uid() = id or public.is_master())
+  with check (auth.uid() = id or public.is_master());
+
+create or replace function public.protect_profile_role_changes()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  jwt_role text;
+begin
+  jwt_role := coalesce(current_setting('request.jwt.claim.role', true), '');
+
+  if lower(coalesce(old.email, '')) = 'jonatan.jc1919@gmail.com' or old.role = 'master' then
+    if new.role is distinct from old.role then
+      raise exception 'Nao e permitido alterar a role da conta Master (jonatan.jc1919@gmail.com).';
+    end if;
+    return new;
+  end if;
+
+  if new.role = 'master' and lower(coalesce(new.email, '')) <> 'jonatan.jc1919@gmail.com' then
+    raise exception 'A role master e exclusiva de jonatan.jc1919@gmail.com.';
+  end if;
+
+  if (new.role is distinct from old.role or new.is_suspended is distinct from old.is_suspended) then
+    if jwt_role <> 'service_role' and auth.uid() is not null and not public.is_master() then
+      raise exception 'Apenas o usuario Master (jonatan.jc1919@gmail.com) pode alterar roles de acesso.';
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_protect_profile_role_changes on public.profiles;
+create trigger trg_protect_profile_role_changes
+  before update on public.profiles
+  for each row
+  execute function public.protect_profile_role_changes();
 
 drop policy if exists "profiles_delete_admin" on public.profiles;
 create policy "profiles_delete_admin"
   on public.profiles for delete
-  using (public.is_admin());
+  using (public.is_master());
 
 -- SUBSCRIPTIONS (Leitura própria; escrita via servidor / service role ou insert inicial do próprio usuário)
 drop policy if exists "subscriptions_select_own" on public.subscriptions;

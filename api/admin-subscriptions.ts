@@ -383,13 +383,17 @@ export default async function handler(
           isSubActiveNow(subMap.get(b.user_id))
         ).length;
 
+        const allNonMasterUsers = allRecords
+          .filter((r) => r.role !== 'master' && !isMasterEmail(r.email))
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+
         return sendJson(res, 200, {
           callerRole: 'master',
           callerProfile: callerProfileRaw,
           platformSettings,
           mpOAuthUrl,
           admins,
-          users: barbersAll,
+          users: allNonMasterUsers,
           metrics: {
             totalAdmins: admins.length,
             activeAdmins: admins.filter((a) => !a.is_suspended).length,
@@ -602,6 +606,95 @@ export default async function handler(
         ]);
 
         return sendJson(res, 200, { ok: true, userId: uid, referral_code: refCode });
+      }
+
+      // 4.5) Ativar/Desativar Admin em e-mail cadastrado (SOMENTE Master)
+      if (action === 'toggle_admin_role') {
+        if (callerRole !== 'master' || !isMasterEmail(callerEmail)) {
+          return sendJson(res, 403, {
+            error: 'Apenas o usuário Master (jonatan.jc1919@gmail.com) pode transformar usuários em Admin.',
+          });
+        }
+
+        const targetEmail =
+          typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        const targetUserId =
+          typeof body.userId === 'string' ? body.userId.trim() : '';
+
+        if (isMasterEmail(targetEmail)) {
+          return sendJson(res, 400, {
+            error: 'Não é permitido alterar a role da conta Master (jonatan.jc1919@gmail.com).',
+          });
+        }
+
+        const { data: targetProf } = targetUserId
+          ? await supabaseAdmin
+              .from('profiles')
+              .select('id, email, role, referral_code, barber_subscription_price')
+              .eq('id', targetUserId)
+              .maybeSingle()
+          : await supabaseAdmin
+              .from('profiles')
+              .select('id, email, role, referral_code, barber_subscription_price')
+              .ilike('email', targetEmail)
+              .maybeSingle();
+
+        if (!targetProf) {
+          return sendJson(res, 404, { error: 'Usuário não encontrado.' });
+        }
+
+        const resolvedTargetEmail = String(targetProf.email || targetEmail).trim().toLowerCase();
+        if (
+          isMasterEmail(resolvedTargetEmail) ||
+          targetProf.id === caller.id ||
+          targetProf.role === 'master'
+        ) {
+          return sendJson(res, 400, {
+            error: 'Não é permitido alterar a role da conta Master (jonatan.jc1919@gmail.com).',
+          });
+        }
+
+        const nextRole: 'admin' | 'barber' =
+          typeof body.makeAdmin === 'boolean'
+            ? body.makeAdmin
+              ? 'admin'
+              : 'barber'
+            : targetProf.role === 'admin'
+              ? 'barber'
+              : 'admin';
+
+        const updatePatch: Record<string, unknown> = {
+          role: nextRole,
+          is_suspended: false,
+        };
+
+        if (nextRole === 'admin') {
+          if (!targetProf.referral_code) {
+            updatePatch.referral_code = `ADM${String(targetProf.id)
+              .replace(/-/g, '')
+              .slice(0, 6)
+              .toUpperCase()}`;
+          }
+          if (!targetProf.barber_subscription_price) {
+            updatePatch.barber_subscription_price = DEFAULT_SUBSCRIPTION_PRICE_BRL;
+          }
+        }
+
+        const { error: roleErr } = await supabaseAdmin
+          .from('profiles')
+          .update(updatePatch)
+          .eq('id', targetProf.id);
+
+        if (roleErr) {
+          return sendJson(res, 500, { error: roleErr.message });
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          userId: targetProf.id,
+          email: resolvedTargetEmail,
+          role: nextRole,
+        });
       }
 
       // 5) Editar, Suspender/Ativar ou Excluir Admin (somente Master)
