@@ -263,17 +263,69 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   }, []);
 
+  const adminApiFetch = useCallback(
+    async (path: string, init?: RequestInit): Promise<Response> => {
+      const resolveFreshToken = async (forceRefresh = false): Promise<string> => {
+        if (isSupabaseConfigured && supabase) {
+          if (forceRefresh) {
+            const { data } = await supabase.auth.refreshSession();
+            if (data.session?.access_token) return data.session.access_token;
+          } else {
+            const { data } = await supabase.auth.getSession();
+            const cur = data.session;
+            if (cur?.access_token) {
+              const expMs = (cur.expires_at ?? 0) * 1000;
+              if (expMs > 0 && expMs - Date.now() < 60_000) {
+                const { data: refreshed } = await supabase.auth.refreshSession();
+                if (refreshed.session?.access_token) return refreshed.session.access_token;
+              }
+              return cur.access_token;
+            }
+          }
+        }
+        return accessToken;
+      };
+
+      const token = await resolveFreshToken(false);
+      const makeHeaders = (t: string): Record<string, string> => {
+        const base =
+          init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
+            ? { ...(init.headers as Record<string, string>) }
+            : {};
+        return { ...base, Authorization: `Bearer ${t}` };
+      };
+
+      let res = await fetch(path, {
+        ...init,
+        headers: makeHeaders(token),
+      });
+
+      if (res.status === 401 && isSupabaseConfigured && supabase) {
+        const refreshedToken = await resolveFreshToken(true);
+        if (refreshedToken && refreshedToken !== token) {
+          res = await fetch(path, {
+            ...init,
+            headers: makeHeaders(refreshedToken),
+          });
+        }
+      }
+
+      return res;
+    },
+    [accessToken]
+  );
+
   const fetchDashboard = useCallback(async (): Promise<AdminDashboardPayload> => {
-    const res = await fetch('/api/admin-subscriptions', {
+    const res = await adminApiFetch('/api/admin-subscriptions', {
       method: 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
     });
     const data = (await res.json().catch(() => ({}))) as Partial<AdminDashboardPayload> & {
       error?: string;
     };
     if (!res.ok) {
+      if (res.status === 401) {
+        throw new Error('Sua sessão expirou. Clique em "Sair" no topo e entre novamente.');
+      }
       throw new Error(data.error || `Erro ao carregar painel (${res.status}).`);
     }
     return {
@@ -289,7 +341,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       users: data.users || [],
       metrics: data.metrics || {},
     };
-  }, [accessToken]);
+  }, [adminApiFetch]);
 
   const applyPayload = useCallback(
     (payload: AdminDashboardPayload) => {
@@ -362,11 +414,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   // Feed Ao Vivo
   const fetchLiveAppointments = useCallback(async () => {
-    const res = await fetch('/api/admin-subscriptions?live=1', {
+    const res = await adminApiFetch('/api/admin-subscriptions?live=1', {
       method: 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
     });
     const data = (await res.json().catch(() => ({}))) as {
       appointments?: AdminLiveAppointment[];
@@ -376,7 +425,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       throw new Error(data.error || `Erro ao acompanhar agendamentos (${res.status}).`);
     }
     return data.appointments || [];
-  }, [accessToken]);
+  }, [adminApiFetch]);
 
   const refreshLive = useCallback(
     async (silent = false) => {
@@ -471,11 +520,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
       setInspectLoading(true);
       setInspectData(null);
       try {
-        const res = await fetch(
-          `/api/admin-subscriptions?inspectUserId=${encodeURIComponent(target.user_id)}`,
-          {
-            headers: { Authorization: `Bearer ${accessToken}` },
-          }
+        const res = await adminApiFetch(
+          `/api/admin-subscriptions?inspectUserId=${encodeURIComponent(target.user_id)}`
         );
         const data = (await res.json().catch(() => ({}))) as {
           inspect?: InspectPayload;
@@ -490,7 +536,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         setInspectLoading(false);
       }
     },
-    [accessToken]
+    [adminApiFetch]
   );
 
   // Atualiza modal de inspeção a cada 5s enquanto aberto
@@ -499,11 +545,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const targetId = inspectTarget.user_id;
     const interval = window.setInterval(async () => {
       try {
-        const res = await fetch(
-          `/api/admin-subscriptions?inspectUserId=${encodeURIComponent(targetId)}`,
-          {
-            headers: { Authorization: `Bearer ${accessToken}` },
-          }
+        const res = await adminApiFetch(
+          `/api/admin-subscriptions?inspectUserId=${encodeURIComponent(targetId)}`
         );
         const data = (await res.json().catch(() => ({}))) as {
           inspect?: InspectPayload;
@@ -516,23 +559,25 @@ export const AdminView: React.FC<AdminViewProps> = ({
       }
     }, 5000);
     return () => window.clearInterval(interval);
-  }, [inspectTarget, accessToken]);
+  }, [inspectTarget, adminApiFetch]);
 
   const postAdminApi = async (payload: Record<string, unknown>, busyLabel: string) => {
     setBusyKey(busyLabel);
     setError(null);
     setFeedback(null);
     try {
-      const res = await fetch('/api/admin-subscriptions', {
+      const res = await adminApiFetch('/api/admin-subscriptions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify(payload),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
+        if (res.status === 401) {
+          throw new Error('Sua sessão expirou. Clique em "Sair" no topo e entre novamente.');
+        }
         throw new Error(data.error || 'Falha ao executar ação.');
       }
       return data;
