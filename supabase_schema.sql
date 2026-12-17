@@ -388,7 +388,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $protect_role$
 declare
   jwt_role text;
 begin
@@ -398,14 +398,9 @@ begin
     if new.role is distinct from old.role then
       raise exception 'Nao e permitido alterar a role da conta Master (jonatan.jc1919@gmail.com).';
     end if;
-    return new;
-  end if;
-
-  if new.role = 'master' and lower(coalesce(new.email, '')) <> 'jonatan.jc1919@gmail.com' then
+  elsif new.role = 'master' and lower(coalesce(new.email, '')) <> 'jonatan.jc1919@gmail.com' then
     raise exception 'A role master e exclusiva de jonatan.jc1919@gmail.com.';
-  end if;
-
-  if (new.role is distinct from old.role or new.is_suspended is distinct from old.is_suspended) then
+  elsif (new.role is distinct from old.role or new.is_suspended is distinct from old.is_suspended) then
     if jwt_role <> 'service_role' and auth.uid() is not null and not public.is_master() then
       raise exception 'Apenas o usuario Master (jonatan.jc1919@gmail.com) pode alterar roles de acesso.';
     end if;
@@ -413,7 +408,7 @@ begin
 
   return new;
 end;
-$$;
+$protect_role$;
 
 drop trigger if exists trg_protect_profile_role_changes on public.profiles;
 create trigger trg_protect_profile_role_changes
