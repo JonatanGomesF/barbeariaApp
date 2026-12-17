@@ -1855,15 +1855,22 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     ? 'trial'
                     : 'expired';
 
-                const badge =
-                  effectiveStatus === 'active'
+                const isAdminUser = u.role === 'admin';
+                const badge = isAdminUser
+                  ? u.is_suspended
+                    ? 'bg-red-500/15 text-red-400 border-red-500/30'
+                    : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                  : effectiveStatus === 'active'
                     ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
                     : effectiveStatus === 'trial'
                       ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
                       : 'bg-red-500/15 text-red-400 border-red-500/30';
 
-                const badgeLabel =
-                  effectiveStatus === 'active'
+                const badgeLabel = isAdminUser
+                  ? u.is_suspended
+                    ? 'Banido'
+                    : 'Admin Ativo'
+                  : effectiveStatus === 'active'
                     ? 'Pago / Ativo'
                     : effectiveStatus === 'trial'
                       ? 'Em Teste'
@@ -1898,13 +1905,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         <p className="text-[11px] text-zinc-400 truncate">
                           {u.display_name || 'Barbearia'} • Cadastro {formatDateBR(u.created_at)}
                         </p>
-                        {effectiveStatus === 'trial' && u.trial_ends_at && (
+                        {!isAdminUser && effectiveStatus === 'trial' && u.trial_ends_at && (
                           <p className="mt-0.5 flex items-center gap-1 text-[11px] text-sky-400">
                             <Clock className="h-3 w-3 shrink-0" />
                             Teste até {formatDateBR(u.trial_ends_at)}
                           </p>
                         )}
-                        {effectiveStatus === 'active' && u.paid_at && (
+                        {!isAdminUser && effectiveStatus === 'active' && u.paid_at && (
                           <p className="mt-0.5 flex items-center gap-1 text-[11px] text-emerald-400">
                             <CheckCircle2 className="h-3 w-3 shrink-0" />
                             Pago em {formatDateBR(u.paid_at)}
@@ -1945,39 +1952,82 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-1.5 pt-1">
-                      <button
-                        type="button"
-                        disabled={Boolean(busyKey)}
-                        onClick={() =>
-                          void runBarberAction('grant_trial', u.email, Number(trialDays) || 3)
-                        }
-                        className="flex items-center justify-center gap-1 rounded-xl bg-amber-500/15 border border-amber-500/30 py-2 text-[11px] font-bold text-amber-400 hover:bg-amber-500/25 transition disabled:opacity-50 cursor-pointer"
-                      >
-                        <Gift className="h-3 w-3" />
-                        Teste {trialDays || 3}d
-                      </button>
+                    {isAdminUser ? (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => {
+                            void postAdminApi(
+                              {
+                                action: 'toggle_suspend_admin',
+                                userId: u.user_id,
+                                suspended: !u.is_suspended,
+                              },
+                              `suspend:${u.user_id}`
+                            ).then(() => {
+                              setFeedback(
+                                u.is_suspended
+                                  ? `Admin ${u.email} reativado!`
+                                  : `Admin ${u.email} banido do acesso Admin.`
+                              );
+                              return loadUsers();
+                            });
+                          }}
+                          className={`w-full flex items-center justify-center gap-1.5 rounded-xl border py-2 text-[11px] font-bold transition disabled:opacity-50 cursor-pointer ${
+                            u.is_suspended
+                              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25'
+                              : 'bg-red-500/15 border-red-500/30 text-red-400 hover:bg-red-500/25'
+                          }`}
+                        >
+                          {u.is_suspended ? (
+                            <>
+                              <Unlock className="h-3.5 w-3.5" />
+                              Desbanir
+                            </>
+                          ) : (
+                            <>
+                              <Ban className="h-3.5 w-3.5" />
+                              Banir
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void runBarberAction('grant_trial', u.email, Number(trialDays) || 3)
+                          }
+                          className="flex items-center justify-center gap-1 rounded-xl bg-amber-500/15 border border-amber-500/30 py-2 text-[11px] font-bold text-amber-400 hover:bg-amber-500/25 transition disabled:opacity-50 cursor-pointer"
+                        >
+                          <Gift className="h-3 w-3" />
+                          Teste {trialDays || 3}d
+                        </button>
 
-                      <button
-                        type="button"
-                        disabled={Boolean(busyKey)}
-                        onClick={() => void runBarberAction('activate', u.email)}
-                        className="flex items-center justify-center gap-1 rounded-xl bg-emerald-500/15 border border-emerald-500/30 py-2 text-[11px] font-bold text-emerald-400 hover:bg-emerald-500/25 transition disabled:opacity-50 cursor-pointer"
-                      >
-                        <CheckCircle2 className="h-3 w-3" />
-                        Liberar 30d
-                      </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void runBarberAction('activate', u.email)}
+                          className="flex items-center justify-center gap-1 rounded-xl bg-emerald-500/15 border border-emerald-500/30 py-2 text-[11px] font-bold text-emerald-400 hover:bg-emerald-500/25 transition disabled:opacity-50 cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          Liberar 30d
+                        </button>
 
-                      <button
-                        type="button"
-                        disabled={Boolean(busyKey)}
-                        onClick={() => void runBarberAction('revoke', u.email)}
-                        className="flex items-center justify-center gap-1 rounded-xl bg-red-500/15 border border-red-500/30 py-2 text-[11px] font-bold text-red-400 hover:bg-red-500/25 transition disabled:opacity-50 cursor-pointer"
-                      >
-                        <Ban className="h-3 w-3" />
-                        Bloquear
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void runBarberAction('revoke', u.email)}
+                          className="flex items-center justify-center gap-1 rounded-xl bg-red-500/15 border border-red-500/30 py-2 text-[11px] font-bold text-red-400 hover:bg-red-500/25 transition disabled:opacity-50 cursor-pointer"
+                        >
+                          <Ban className="h-3 w-3" />
+                          Bloquear
+                        </button>
+                      </div>
+                    )}
 
                     {u.role === 'barber' && (
                       <div className="pt-2 border-t border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
