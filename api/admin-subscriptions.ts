@@ -438,29 +438,34 @@ export default async function handler(
         callerProfileRaw?.barber_subscription_price !== undefined
           ? Number(callerProfileRaw.barber_subscription_price)
           : DEFAULT_SUBSCRIPTION_PRICE_BRL;
-      const mySplitFee =
-        callerProfileRaw?.split_fee_amount !== undefined &&
-        callerProfileRaw?.split_fee_amount !== null
-          ? Number(callerProfileRaw.split_fee_amount)
-          : platformSettings.split_fee_amount;
-      const estimatedMonthlyNetRevenue = myActiveBarbers.reduce((acc, b) => {
+      const estimatedGrossRevenue = myActiveBarbers.reduce((acc, b) => {
         const barberCharge = Number(b.custom_subscription_price || myPrice);
-        return acc + Math.max(0, barberCharge - mySplitFee);
+        return acc + Math.max(0, barberCharge);
       }, 0);
+
+      // Nunca expõe o valor de split_fee_amount para contas Admin (somente Master vê)
+      const safeCallerProfileForAdmin = callerProfileRaw
+        ? { ...callerProfileRaw, split_fee_amount: undefined }
+        : null;
+      const safeUsersForAdmin = myBarbers.map((b) => ({
+        ...b,
+        split_fee_amount: 0,
+      }));
 
       return sendJson(res, 200, {
         callerRole: 'admin',
-        callerProfile: callerProfileRaw,
-        platformSettings,
+        callerProfile: safeCallerProfileForAdmin,
+        platformSettings: {
+          ...platformSettings,
+          split_fee_amount: 0,
+        },
         mpOAuthUrl,
         admins: [],
-        users: myBarbers,
+        users: safeUsersForAdmin,
         metrics: {
           totalBarbers: myBarbers.length,
           activeBarbers: myActiveBarbers.length,
-          mySplitFee,
-          estimatedNetPerSale: Math.max(0, myPrice - mySplitFee),
-          estimatedMonthlyNetRevenue: Number(estimatedMonthlyNetRevenue.toFixed(2)),
+          estimatedGrossRevenue: Number(estimatedGrossRevenue.toFixed(2)),
         },
       });
     }
@@ -519,9 +524,8 @@ export default async function handler(
         const nextPrice = Number(body.barber_subscription_price);
         if (!Number.isFinite(nextPrice) || nextPrice < minPrice) {
           return sendJson(res, 400, {
-            error: `O valor mínimo permitido é R$ ${minPrice.toFixed(
-              2
-            )} (seu repasse Master é R$ ${mySplitFee.toFixed(2)} + R$ 5,00).`,
+            error:
+              'Valor abaixo do mínimo operacional para cobrir o valor combinado com seu Master. Escolha um valor maior ou alinhe com seu Master.',
           });
         }
 
@@ -608,9 +612,8 @@ export default async function handler(
                 : platformSettings.split_fee_amount;
             if (parsed <= mySplitFee) {
               return sendJson(res, 400, {
-                error: `O valor deste barbeiro deve ser maior que seu repasse Master de R$ ${mySplitFee.toFixed(
-                  2
-                )}.`,
+                error:
+                  'O valor deste barbeiro precisa ser maior que o valor combinado com seu Master. Escolha um valor maior ou alinhe com seu Master.',
               });
             }
           }

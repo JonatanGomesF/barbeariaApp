@@ -610,12 +610,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const handleSaveMyPrice = async (e: React.FormEvent) => {
     e.preventDefault();
     const numericPrice = Number(myPriceInput);
-    if (!Number.isFinite(numericPrice) || numericPrice < minAllowedPrice) {
-      setError(
-        `O valor padrão deve ser de pelo menos ${formatBRL(
-          minAllowedPrice
-        )} (seu repasse Master de ${formatBRL(mySplitFee)} + R$ 5,00).`
-      );
+    if (!Number.isFinite(numericPrice) || numericPrice < 1) {
+      setError('Informe um valor válido (>= R$ 1,00).');
       return;
     }
     try {
@@ -735,15 +731,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
     if (!Number.isFinite(nextPrice) || nextPrice < 1) {
       setError('Informe um valor mensal válido (>= R$ 1,00).');
-      return;
-    }
-
-    if (!isMaster && nextPrice <= mySplitFee) {
-      setError(
-        `O valor mensal deste barbeiro (${formatBRL(
-          nextPrice
-        )}) precisa ser maior que o seu repasse Master de ${formatBRL(mySplitFee)}.`
-      );
       return;
     }
 
@@ -1161,9 +1148,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   As mensalidades pagas pelos seus barbeiros caem direto na sua conta Mercado Pago,
                   já descontando automaticamente{' '}
                   <strong className="text-amber-300">
-                    {formatBRL(mySplitFee)}
-                  </strong>{' '}
-                  de repasse da plataforma Master.
+                    um valor combinado com seu master
+                  </strong>
+                  .
                 </p>
               </div>
             </div>
@@ -1239,7 +1226,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <input
                   type="number"
                   step="0.10"
-                  min={minAllowedPrice}
+                  min={1}
                   required
                   value={myPriceInput}
                   onChange={(e) => setMyPriceInput(e.target.value)}
@@ -1256,13 +1243,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </div>
               <p className="text-[11px] text-zinc-400 leading-relaxed">
                 Lembrando: deste valor cobrado,{' '}
-                <strong className="text-amber-300">{formatBRL(mySplitFee)}</strong> são
-                repassados automaticamente para a plataforma Master e o restante (
-                <strong className="text-emerald-400">
-                  {formatBRL(Math.max(0, (Number(myPriceInput) || 0) - mySplitFee))}
-                </strong>
-                ) cai líquido na sua conta Mercado Pago. Mínimo exigido:{' '}
-                <strong>{formatBRL(minAllowedPrice)}</strong>.
+                <strong className="text-amber-300">um valor combinado com seu master</strong> é
+                repassado automaticamente para a plataforma e o restante cai líquido na sua conta
+                Mercado Pago.
               </p>
             </form>
           </div>
@@ -1319,9 +1302,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <p className="text-lg font-black tabular-nums text-amber-400">{stats.trial}</p>
           </div>
           <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3 text-center">
-            <p className="text-[11px] text-emerald-300">Receita Líq. Estimada</p>
+            <p className="text-[11px] text-emerald-300">Faturamento Mensal</p>
             <p className="text-lg font-black tabular-nums text-emerald-300">
-              {formatBRL(metrics.estimatedMonthlyNetRevenue ?? 0)}
+              {formatBRL(metrics.estimatedGrossRevenue ?? 0)}
             </p>
           </div>
         </section>
@@ -2049,7 +2032,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           <input
                             type="number"
                             step="0.10"
-                            min={isMaster ? 1 : Number((mySplitFee + 0.01).toFixed(2))}
+                            min={1}
                             value={
                               barberPriceDrafts[u.user_id] ??
                               String(
