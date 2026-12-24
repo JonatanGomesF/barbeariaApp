@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import {
   createSupabaseAdmin,
   readJsonBody,
