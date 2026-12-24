@@ -1,10 +1,10 @@
-const CACHE_NAME = 'barberpro-pwa-v4';
+const CACHE_NAME = 'barberpro-pwa-v5';
 const APP_SHELL = [
   '/manifest.webmanifest',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
-  '/icons/apple-touch-icon.png',
-  '/icons/icon.svg',
+  '/icons/favicon-32.png?v=2',
+  '/icons/icon-192.png?v=2',
+  '/icons/icon-512.png?v=2',
+  '/icons/apple-touch-icon.png?v=2',
   '/images/barber-chair-bg.jpg',
   '/images/barber-haircut-bg.jpg',
   '/images/barber-beard-bg.jpg',
@@ -90,8 +90,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: '/icons/icon-192.png',
-      badge: '/icons/icon-192.png',
+      icon: '/icons/icon-192.png?v=2',
+      badge: '/icons/icon-192.png?v=2',
       tag: payload.tag,
       renotify: true,
       vibrate: [200, 100, 200],
